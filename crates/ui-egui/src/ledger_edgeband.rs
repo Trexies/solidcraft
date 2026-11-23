@@ -332,6 +332,30 @@ fn ring_cap(band: &Box3, panel: &Box3) -> Option<([f64; 3], [f64; 3])> {
 /// design is then left as it was, the drawn ring included.
 fn cap_ring(app: &mut crate::SolveApp, band: &Box3, panel: &Box3) -> Option<bool> {
     let (lo, hi) = ring_cap(band, panel)?;
+    // A box on the ring's outline is the board only when the board is a rectangle. A rounded or angled board (a D-end top, a
+    // racetrack) would come out squared off (owner, 2026-11-23), so its own edges are pushed out to the ring's outline instead.
+    let mut faces = |name: &str| -> Option<Vec<Face>> {
+        let listed = app.session.execute("model.faces", &json!({ "body": name })).ok()?;
+        Some(listed.get("faces")?.as_array()?.iter().filter_map(Face::read).collect())
+    };
+    let (core_faces, ring_faces) = (faces(&panel.name)?, faces(&band.name)?);
+    if !core_faces.iter().all(Face::square) {
+        let (picks, distance) = grow_to_ring(band, panel, &core_faces, &ring_faces)?;
+        let steps = [
+            ("solid.offset_face", json!({ "body": panel.name, "faces": picks, "distance": format!("{distance} mm") })),
+            ("solid.remove", json!({ "bodies": [band.name] })),
+        ];
+        for (done, (command, params)) in steps.iter().enumerate() {
+            if app.session.execute(command, params).is_err() {
+                if done == 1 {
+                    // The board grew but the ring would not go: take the growth back, so the design is as it was.
+                    let _ = app.session.execute("edit.undo", &json!({}));
+                }
+                return Some(false);
+            }
+        }
+        return Some(true);
+    }
     let cap = format!("{} cap", band.name);
     let opening = format!("{} opening", band.name);
     let block = |name: &str, lo: [f64; 3], hi: [f64; 3]| {
@@ -369,6 +393,60 @@ fn cap_ring(app: &mut crate::SolveApp, band: &Box3, panel: &Box3) -> Option<bool
     Some(true)
 }
 
+/// One face of a body as `model.faces` lists it: its name, where its middle is, and which way it faces when it is flat.
+struct Face {
+    name: String,
+    centroid: [f64; 3],
+    /// `None` for a curved face.
+    normal: Option<[f64; 3]>,
+}
+
+impl Face {
+    fn read(value: &Value) -> Option<Face> {
+        let triple = |v: &Value| -> Option<[f64; 3]> {
+            let list = v.as_array()?;
+            Some([list.first()?.as_f64()?, list.get(1)?.as_f64()?, list.get(2)?.as_f64()?])
+        };
+        Some(Face {
+            name: value.get("name")?.as_str()?.to_owned(),
+            centroid: triple(value.get("centroid")?)?,
+            normal: value.get("plane_normal").and_then(triple),
+        })
+    }
+
+    /// Flat and facing straight along an axis: a face a box has.
+    fn square(&self) -> bool {
+        self.normal.is_some_and(|n| n.iter().filter(|c| c.abs() > 1e-6).count() == 1)
+    }
+}
+
+/// The edges of a shaped board that its ring covers, and how far to push them out to reach the ring's outer face.
+///
+/// The DWG insets the core by the band's thickness, so the ring's inner wall lies on the core's edges: a core face with a ring
+/// face on the same middle is one the band covers. Every edge face must be covered - a board whose ring misses part of its edge
+/// is not one this rebuild understands, and `None` leaves it to be joined as drawn. The band must be one thickness all round.
+fn grow_to_ring(band: &Box3, panel: &Box3, core: &[Face], ring: &[Face]) -> Option<(Vec<String>, f64)> {
+    let (rs, ps) = (band.size(), panel.size());
+    let thick = (0..3).min_by(|a, b| (rs[*a] - ps[*a]).abs().total_cmp(&(rs[*b] - ps[*b]).abs()))?;
+    let gaps: Vec<f64> = (0..3)
+        .filter(|a| *a != thick)
+        .flat_map(|a| [panel.lo[a] - band.lo[a], band.hi[a] - panel.hi[a]])
+        .collect();
+    let distance = gaps.iter().sum::<f64>() / gaps.len() as f64;
+    if distance <= 0.0 || distance > BAND_MM || gaps.iter().any(|g| (g - distance).abs() > 0.05) {
+        return None;
+    }
+    // The top and bottom of the board face along its thickness and stay where they are.
+    let edges: Vec<&Face> =
+        core.iter().filter(|f| f.normal.is_none_or(|n| n[thick].abs() < 1.0 - 1e-6)).collect();
+    const SAME: f64 = 0.05;
+    let covered = |f: &Face| ring.iter().any(|r| (0..3).all(|a| (r.centroid[a] - f.centroid[a]).abs() <= SAME));
+    if edges.is_empty() || !edges.iter().all(|f| covered(f)) {
+        return None;
+    }
+    Some((edges.iter().map(|f| f.name.clone()).collect(), (distance * 1000.0).round() / 1000.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,6 +482,42 @@ mod tests {
         let ring = body("Part (11)", [1.6, -600.1, 7.0], [20.65, -0.02, 736.59]);
         let core = body("Part (10)", [1179.1, -598.1, 9.0], [1198.15, -2.03, 734.59]);
         assert!(ring_cap(&ring, &core).is_none());
+    }
+
+    fn face(name: &str, centroid: [f64; 3], normal: Option<[f64; 3]>) -> Face {
+        Face { name: name.into(), centroid, normal }
+    }
+
+    /// SOL-TB-HUD-RAC-48x84's top as the DWG draws it: a D-shaped core (one round end) inset 2 mm, its ring round it. The board
+    /// is not a rectangle, so its four edge faces - the round end too - are pushed out 2 mm instead of being boxed (owner: a
+    /// rounded band came out squared off).
+    #[test]
+    fn a_rounded_board_grows_its_own_edges_out_to_the_ring() {
+        let ring = body("Part (28)", [0.0, 0.0, 736.6], [1143.0, 2133.6, 762.0]);
+        let core = body("Part (27)", [2.0, 2.0, 736.6], [1141.0, 2131.6, 762.0]);
+        let core_faces = [
+            face("F3:face:0", [571.5, 1923.4676, 749.3], None),
+            face("F3:face:1", [1141.0, 782.05, 749.3], Some([1.0, 0.0, 0.0])),
+            face("F3:face:2", [571.5, 2.0, 749.3], Some([0.0, -1.0, 0.0])),
+            face("F3:face:3", [2.0, 782.05, 749.3], Some([-1.0, 0.0, 0.0])),
+            face("F3:face:4", [571.5, 1008.4, 762.0], Some([0.0, 0.0, 1.0])),
+            face("F3:face:5", [571.5, 1008.4, 736.6], Some([0.0, 0.0, -1.0])),
+        ];
+        // The ring's inner wall on the core's edges, facing in; its outer wall 2 mm further out.
+        let ring_faces = [
+            face("F3:face:0", [571.5, 1923.4676, 749.3], None),
+            face("F3:face:1", [1141.0, 782.05, 749.3], Some([-1.0, 0.0, 0.0])),
+            face("F3:face:2", [571.5, 2.0, 749.3], Some([0.0, 1.0, 0.0])),
+            face("F3:face:3", [2.0, 782.05, 749.3], Some([1.0, 0.0, 0.0])),
+            face("F3:face:4", [571.5, 1924.74, 749.3], None),
+            face("F3:face:5", [1143.0, 782.05, 749.3], Some([1.0, 0.0, 0.0])),
+        ];
+        assert!(!core_faces.iter().all(Face::square), "a round end is not a box's face");
+        let (picks, distance) = grow_to_ring(&ring, &core, &core_faces, &ring_faces).expect("the ring covers every edge");
+        assert_eq!(picks, ["F3:face:0", "F3:face:1", "F3:face:2", "F3:face:3"]);
+        assert_eq!(distance, 2.0);
+        // An edge the ring does not cover is not rebuilt: joined as drawn rather than guessed.
+        assert!(grow_to_ring(&ring, &core, &core_faces, &ring_faces[1..]).is_none());
     }
 
     /// A ring that stops short of one side of the core does not wrap it, and is joined as drawn.

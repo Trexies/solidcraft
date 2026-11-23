@@ -577,6 +577,12 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value) ->
         }
         "ui.documents" => ok(crate::documents::control(app, p)),
         // Ledger opened a product in the shown tab: Save puts it back into Ledger's folder under this code.
+        // Ledger's import runs the very pass the ribbon's Merge edgebanding runs (owner, 2026-11-23), rings and shaped boards
+        // included, rather than a lesser one of its own.
+        "ledger.merge_bands" => {
+            let report = crate::ledger_edgeband::merge(app);
+            ok(json!({ "joined": report.joined, "removed": report.removed, "left": report.left, "healed": report.healed }))
+        }
         "ledger.claim" => {
             let Some(code) = s("code") else { return err("code is required") };
             let name = s("name").unwrap_or(code).to_owned();
