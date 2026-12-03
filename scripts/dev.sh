@@ -6,9 +6,9 @@
 # crates/ui-egui ~17s (compile + relink). Run Ledger against the result with:
 #
 #     ./scripts/dev-run.sh                      # build, then run Ledger on the devfast editor
-#     SOLIDCRAFT_EXE=D:/cargo-target/devfast/solidcraft.exe ./ledger.exe     # by hand
+#     SOLIDCRAFT_EXE=D:/Ledger/Build/cargo-target/devfast/solidcraft.exe ./ledger.exe     # by hand
 #
-# The binary lands in $CARGO_TARGET_DIR/devfast/solidcraft.exe (D:/cargo-target/devfast by default); the shipped
+# The binary lands in $CARGO_TARGET_DIR/devfast/solidcraft.exe (D:/Ledger/Build/cargo-target/devfast by default); the shipped
 # binary still comes from `scripts/ship.sh`.
 set -e
 cd "$(dirname "$0")/.."

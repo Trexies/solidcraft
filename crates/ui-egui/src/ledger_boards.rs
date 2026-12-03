@@ -448,7 +448,7 @@ pub fn file() -> PathBuf {
     if let Some(path) = std::env::var_os("LEDGER_BOARDS") {
         return PathBuf::from(path);
     }
-    PathBuf::from(r"D:\Ledger\data\boards.json")
+    PathBuf::from(r"D:\Ledger\Production\data\boards.json")
 }
 
 /// What was read last, and when the file said it changed.
