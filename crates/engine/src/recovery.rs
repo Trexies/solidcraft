@@ -55,6 +55,11 @@ pub fn default_dir() -> Option<PathBuf> {
 /// `~/Library/Application Support/SolidCraft`, or `$XDG_DATA_HOME/solidcraft`
 /// (`~/.local/share/solidcraft`).
 pub fn data_dir() -> Option<PathBuf> {
+    // `SOLIDCRAFT_DATA_DIR` moves it, as the recovery, control and settings folders can be: Ledger gives the editor it
+    // carries a folder of its own, so a SolidCraft installed beside it never shares plugins, connections or chats with it.
+    if let Some(d) = solidcraft_geom::env::var_os("DATA_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
     let env = |k: &str| std::env::var_os(k).filter(|d| !d.is_empty()).map(PathBuf::from);
     if cfg!(windows) {
         Some(env("LOCALAPPDATA")?.join("SolidCraft"))
