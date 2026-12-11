@@ -61,6 +61,40 @@ pub fn selected_bodies(app: &SolveApp) -> Vec<String> {
         .collect()
 }
 
+/// The file the design in front was opened from (or last saved to), if it has one.
+pub fn front_path(app: &SolveApp) -> Option<std::path::PathBuf> {
+    app.session.path.as_ref().map(std::path::PathBuf::from)
+}
+
+/// Open a ready-built copy of a design (an OBJ the host wrote earlier) in a tab of its own, as clean: a mesh opens in
+/// a fraction of a second, where replaying a design's features can take minutes. Reuses the tab if it is already open.
+/// Answers the new tab's document uid. A mesh opens as an untitled design (no file of its own), so the host knows the tab
+/// by this uid, not by a path.
+pub fn open_copy(app: &mut SolveApp, path: &std::path::Path) -> Result<u64, String> {
+    app.home.open = false;
+    crate::documents::prepare_open(app);
+    app.run("doc.open", serde_json::json!({ "path": path.to_string_lossy() }))?;
+    // An opened mesh counts as an import; nothing in it is the operator's work, so closing it must not ask.
+    app.session.mark_saved();
+    Ok(app.session.uid)
+}
+
+/// Close the tab in front without asking (the host's own copy, never the operator's design).
+pub fn close_front(app: &mut SolveApp) {
+    let i = app.docs.active;
+    crate::documents::close(app, i, true);
+}
+
+/// Write the design in front as an OBJ (one named object per body, millimetres) and answer `inspect.measure` for it -
+/// from the bodies the editor already holds, so nothing is rebuilt.
+pub fn export_front(app: &mut SolveApp, obj: &std::path::Path) -> Result<serde_json::Value, String> {
+    let measured = app.session.execute("inspect.measure", &serde_json::json!({})).map_err(|e| e.to_string())?;
+    app.session
+        .execute("file.export", &serde_json::json!({ "path": obj.to_string_lossy() }))
+        .map_err(|e| e.to_string())?;
+    Ok(measured)
+}
+
 /// The pieces of the design the view shows, by name, in model order.
 pub fn piece_names(app: &SolveApp) -> Vec<String> {
     crate::open_meshing::shown_world(app)
