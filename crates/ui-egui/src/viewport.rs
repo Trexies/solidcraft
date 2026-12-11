@@ -4121,6 +4121,108 @@ pub(crate) fn preview_should_roll_back(app: &SolveApp, held: crate::tool_modifie
     app.dialog.as_ref().is_some_and(|d| d.previews()) && app.preview.active && crate::tool_modifiers::preview_reselect(held, manipulator_dragging)
 }
 
+/// The model drawn on the GPU into `rect` with `proj`: the modelling view's scene, highlights and section, nothing
+/// else. Ledger's render framing view (`ledger_frame`) draws the model with this and no grid, axes or handles.
+pub(crate) fn paint_model(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, proj: &Proj, painter: &egui::Painter) {
+    let t = Tokens::get();
+    // ---- model ----
+    crate::frame_watch::step(app, "viewport before the model");
+    update_refinement(app, ui.ctx(), &proj);
+    // Levels of detail being made: keep frames coming to draw them when they are.
+    if app.viewport.mesh_lods.busy() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    crate::frame_watch::step(app, "display refinement");
+    let key = scene_key(app);
+    let t0 = crate::now_ms();
+    // Drawn on the GPU; without one (the headless harness, tests) the model is not drawn.
+    if app.viewport.gpu.is_some() {
+        if key != app.viewport.key {
+            let sc = build_scene(app);
+            if let Ok(mut slot) = app.viewport.slot.lock() {
+                *slot = Some(sc);
+            }
+            app.viewport.key = key;
+            app.viewport.build_ms = crate::now_ms() - t0;
+            crate::frame_watch::step(app, "model scene");
+        }
+        let sk = sketch_scene_key(app, &proj);
+        if sk != app.viewport.sketch_key {
+            let scene = build_sketch_scene(app, &proj);
+            if let Ok(mut slot) = app.viewport.sketch_slot.lock() {
+                *slot = Some(scene);
+            }
+            app.viewport.sketch_key = sk;
+        }
+        let hk = highlight_key(app);
+        if hk != app.viewport.hl_key {
+            let hl = build_highlight(app);
+            if let Ok(mut slot) = app.viewport.hl_slot.lock() {
+                *slot = Some(hl);
+            }
+            app.viewport.hl_key = hk;
+        }
+        crate::frame_watch::step(app, "highlight scene");
+        let ppp = ui.ctx().pixels_per_point();
+        let size_px = [rect.width() * ppp, rect.height() * ppp];
+        let ssaa = supersampling(app, ui.ctx(), proj.vp.to_f32(), size_px);
+        let ao_samples = ao_samples(app, ui.ctx(), proj.vp.to_f32(), size_px);
+        let cb = ViewportCallback(Frame {
+            product_lights: None,
+            ssaa,
+            ao_samples,
+            product: false,
+            upload_error: None,
+            key: app.viewport.key,
+            slot: app.viewport.slot.clone(),
+            sketch_key: app.viewport.sketch_key,
+            sketch_slot: app.viewport.sketch_slot.clone(),
+            hl_key: app.viewport.hl_key,
+            hl_slot: app.viewport.hl_slot.clone(),
+            pv_key: app.preview.key,
+            pv_slot: app.preview.slot.clone(),
+            pv_hide: app.preview.rolled_back,
+            clip: section_clip(app),
+            cap: {
+                let [r, g, b, _] = t.section_cap.to_normalized_gamma_f32();
+                [r, g, b, if section_hatch(app) { 1.0 } else { 0.0 }]
+            },
+            view_proj: proj.vp.to_f32(),
+            back: proj.cam.back().to_f32(),
+            size_px,
+            images: crate::ref_images::gpu_images(app),
+            points: crate::point_clouds::gpu_points(app),
+            analysis: analysis_uniform(app),
+            analysis_colors: crate::gpu::analysis_colors(&t.analysis),
+            access: crate::access::map(app),
+            outline: matches!(app.ui.visual_style, 0 | 3),
+            ao_radius: if app.preferences.ambient_occlusion && app.ui.visual_style != 2 {
+                (model_bounds(app).diagonal() * 0.04).clamp(1e-4, 1e6) as f32
+            } else {
+                0.0
+            },
+            eye: {
+                let e = proj.cam.eye().to_f32();
+                [e[0], e[1], e[2], if proj.cam.fov > 0.0 { 1.0 } else { 0.0 }]
+            },
+            // Whole-body highlights redraw the model's own plan triangles: the hover lifts each
+            // body's colour the same amount `mesh_tris` used to, and a selection replaces it.
+            hover_tint: [f32::from(t.hover_face_lift) / 255.0; 3],
+            selection_tint: {
+                let c = t.body_selected;
+                [f32::from(c.r()) / 255.0, f32::from(c.g()) / 255.0, f32::from(c.b()) / 255.0]
+            },
+        });
+        painter.add(egui_wgpu::Callback::new_paint_callback(rect, cb));
+        // The graphics card had no memory for the view's frame (#7296): say once why it looks
+        // coarser.
+        if !app.viewport.lowered_noted && app.viewport.draw_stats.as_ref().is_some_and(|s| s.lock().is_ok_and(|s| s.lowered)) {
+            app.viewport.lowered_noted = true;
+            app.set_status(app.tr("ui.gpu_memory_lowered"), false);
+        }
+    }
+}
+
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::joint_handles::sync(app);
     let t = Tokens::get();
@@ -4219,102 +4321,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
 
-    // ---- model ----
-    crate::frame_watch::step(app, "viewport before the model");
-    update_refinement(app, ui.ctx(), &proj);
-    // Levels of detail being made: keep frames coming to draw them when they are.
-    if app.viewport.mesh_lods.busy() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-    }
-    crate::frame_watch::step(app, "display refinement");
-    let key = scene_key(app);
-    let t0 = crate::now_ms();
-    // Drawn on the GPU; without one (the headless harness, tests) the model is not drawn.
-    if app.viewport.gpu.is_some() {
-        if key != app.viewport.key {
-            let sc = build_scene(app);
-            if let Ok(mut slot) = app.viewport.slot.lock() {
-                *slot = Some(sc);
-            }
-            app.viewport.key = key;
-            app.viewport.build_ms = crate::now_ms() - t0;
-            crate::frame_watch::step(app, "model scene");
-        }
-        let sk = sketch_scene_key(app, &proj);
-        if sk != app.viewport.sketch_key {
-            let scene = build_sketch_scene(app, &proj);
-            if let Ok(mut slot) = app.viewport.sketch_slot.lock() {
-                *slot = Some(scene);
-            }
-            app.viewport.sketch_key = sk;
-        }
-        let hk = highlight_key(app);
-        if hk != app.viewport.hl_key {
-            let hl = build_highlight(app);
-            if let Ok(mut slot) = app.viewport.hl_slot.lock() {
-                *slot = Some(hl);
-            }
-            app.viewport.hl_key = hk;
-        }
-        crate::frame_watch::step(app, "highlight scene");
-        let ppp = ui.ctx().pixels_per_point();
-        let size_px = [rect.width() * ppp, rect.height() * ppp];
-        let ssaa = supersampling(app, ui.ctx(), proj.vp.to_f32(), size_px);
-        let ao_samples = ao_samples(app, ui.ctx(), proj.vp.to_f32(), size_px);
-        let cb = ViewportCallback(Frame {
-            product_lights: None,
-            ssaa,
-            ao_samples,
-            product: false,
-            upload_error: None,
-            key: app.viewport.key,
-            slot: app.viewport.slot.clone(),
-            sketch_key: app.viewport.sketch_key,
-            sketch_slot: app.viewport.sketch_slot.clone(),
-            hl_key: app.viewport.hl_key,
-            hl_slot: app.viewport.hl_slot.clone(),
-            pv_key: app.preview.key,
-            pv_slot: app.preview.slot.clone(),
-            pv_hide: app.preview.rolled_back,
-            clip: section_clip(app),
-            cap: {
-                let [r, g, b, _] = t.section_cap.to_normalized_gamma_f32();
-                [r, g, b, if section_hatch(app) { 1.0 } else { 0.0 }]
-            },
-            view_proj: proj.vp.to_f32(),
-            back: proj.cam.back().to_f32(),
-            size_px,
-            images: crate::ref_images::gpu_images(app),
-            points: crate::point_clouds::gpu_points(app),
-            analysis: analysis_uniform(app),
-            analysis_colors: crate::gpu::analysis_colors(&t.analysis),
-            access: crate::access::map(app),
-            outline: matches!(app.ui.visual_style, 0 | 3),
-            ao_radius: if app.preferences.ambient_occlusion && app.ui.visual_style != 2 {
-                (model_bounds(app).diagonal() * 0.04).clamp(1e-4, 1e6) as f32
-            } else {
-                0.0
-            },
-            eye: {
-                let e = proj.cam.eye().to_f32();
-                [e[0], e[1], e[2], if proj.cam.fov > 0.0 { 1.0 } else { 0.0 }]
-            },
-            // Whole-body highlights redraw the model's own plan triangles: the hover lifts each
-            // body's colour the same amount `mesh_tris` used to, and a selection replaces it.
-            hover_tint: [f32::from(t.hover_face_lift) / 255.0; 3],
-            selection_tint: {
-                let c = t.body_selected;
-                [f32::from(c.r()) / 255.0, f32::from(c.g()) / 255.0, f32::from(c.b()) / 255.0]
-            },
-        });
-        painter.add(egui_wgpu::Callback::new_paint_callback(rect, cb));
-        // The graphics card had no memory for the view's frame (#7296): say once why it looks
-        // coarser.
-        if !app.viewport.lowered_noted && app.viewport.draw_stats.as_ref().is_some_and(|s| s.lock().is_ok_and(|s| s.lowered)) {
-            app.viewport.lowered_noted = true;
-            app.set_status(app.tr("ui.gpu_memory_lowered"), false);
-        }
-    }
+    paint_model(app, ui, rect, &proj, &painter);
     let overlay_rect = crate::shell::bottom_overlay_rect(app, rect);
     analysis_legend(app, &painter, overlay_rect);
     crate::frame_rate::paint(app, ui, &painter, overlay_rect);

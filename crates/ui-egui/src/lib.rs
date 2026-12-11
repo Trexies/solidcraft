@@ -103,6 +103,7 @@ pub(crate) mod joint_handles;
 pub mod keymap;
 pub mod ledger_boards;
 pub mod ledger_save;
+pub mod ledger_frame;
 pub mod ledger_cams;
 pub mod ledger_edgeband;
 pub mod ledger_fittings;

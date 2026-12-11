@@ -42,6 +42,7 @@ mod window_fit;
 use solidcraft_engine::{Session, io};
 use solidcraft_ui_egui::{Services, SolveApp};
 /// Ledger's half of saving a product (its production question, and being told of each save).
+pub use solidcraft_ui_egui::ledger_frame;
 pub use solidcraft_ui_egui::ledger_save;
 
 /// Windows: put the restored window back inside the monitor's work area if it is out of reach
