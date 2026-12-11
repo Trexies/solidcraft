@@ -559,6 +559,7 @@ fn scene_key(app: &SolveApp) -> u64 {
     crate::ledger_boards::solid_hardware(app).hash(&mut h);
     app.preferences.vertex_markers.hash(&mut h);
     app.ui.ground_shadow.hash(&mut h);
+    crate::ledger_frame::skin_generation().hash(&mut h);
     solidcraft_engine::doc::display_quality::current().hash(&mut h);
     lod_generation(app).hash(&mut h);
     app.viewport.mesh_lods.generation().hash(&mut h);
@@ -910,6 +911,8 @@ struct AppearanceCache {
     faces: std::collections::HashMap<String, u64>,
     /// Each body's appearance key, reused while the document and its geometry are unchanged.
     keys: std::collections::HashMap<String, u64>,
+    /// The Render sheet's skin generation the keys were made under.
+    skins: u64,
     bodies: std::collections::HashMap<String, (u64, std::sync::Arc<ResolvedAppearance>)>,
     /// Bodies actually resolved (the test asserts an unrelated edit resolves only its body).
     #[cfg(test)]
@@ -963,6 +966,7 @@ fn body_appearance_key(
     use std::hash::{Hash as _, Hasher as _};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     b.geometry_key().unwrap_or(0).hash(&mut h);
+    crate::ledger_frame::skin_of(&b.name).hash(&mut h);
     let name = b.definition_name();
     hash_look(doc.appearances.bodies.get(name), &mut h);
     hash_look(doc.appearances.components.get(&b.component), &mut h);
@@ -983,7 +987,11 @@ fn resolve_appearance(app: &SolveApp, b: &solidcraft_engine::doc::ModelBody) -> 
         component: solidcraft_engine::view::component_color(s, b.component).map(|[r, g, b]| Color32::from_rgb(r, g, b)),
         body: body_color(&s.doc, b),
         opacity: s.doc.model_body_opacity(b),
-        face_looks: if s.colored_components.is_none() { s.doc.face_colors(b).into_iter().collect() } else { Default::default() },
+        face_looks: if s.colored_components.is_none() && crate::ledger_frame::skin_of(&b.name).is_none() {
+            s.doc.face_colors(b).into_iter().collect()
+        } else {
+            Default::default()
+        },
     }
 }
 
@@ -1448,8 +1456,11 @@ pub(crate) fn build_scene(app: &SolveApp) -> GpuScene {
     let mut appearance = app.viewport.appearance.lock().unwrap_or_else(|e| e.into_inner());
     let doc = std::sync::Arc::as_ptr(&s.doc) as usize;
     let colored = s.colored_components.is_some();
-    if appearance.doc != Some((doc, colored)) {
+    // The Render sheet's preview skins re-key bodies too, though the design itself is unchanged.
+    let skins = crate::ledger_frame::skin_generation();
+    if appearance.doc != Some((doc, colored)) || appearance.skins != skins {
         appearance.doc = Some((doc, colored));
+        appearance.skins = skins;
         appearance.faces = face_appearance_hashes(&s.doc);
         // A design or colouring edit can key any body differently; the resolved looks whose
         // key comes back unchanged are still reused.
@@ -4036,6 +4047,10 @@ pub(crate) fn build_highlight(app: &SolveApp) -> GpuScene {
 
 /// A body's display colour (appearance, material or imported colour), if it has one.
 fn body_color(doc: &solidcraft_engine::doc::Document, b: &solidcraft_engine::doc::ModelBody) -> Option<Color32> {
+    // Ledger's Render sheet can paint a piece in a board's colour for a picture without changing the design.
+    if let Some(skin) = crate::ledger_frame::skin_of(&b.name) {
+        return Some(skin);
+    }
     let to8 = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
     doc.body_color(b).map(|[r, g, b]| Color32::from_rgb(to8(r), to8(g), to8(b)))
 }

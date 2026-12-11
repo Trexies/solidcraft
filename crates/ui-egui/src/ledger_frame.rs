@@ -12,6 +12,69 @@ use solidcraft_engine::geom::Vec3;
 use solidcraft_engine::render::Camera;
 
 use crate::SolveApp;
+use crate::viewport::Hit;
+use solidcraft_engine::Sel;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The Render sheet's preview colours by body name: a piece listed here is drawn in that colour instead of its own, in
+/// every view, until the host clears it. Nothing is written to the design.
+static SKINS: Mutex<Option<HashMap<String, Color32>>> = Mutex::new(None);
+/// Moves whenever [`SKINS`] changes, so the viewport rebuilds its scene.
+static SKIN_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Paint these pieces (body name -> `[r, g, b]`) in these colours; an empty map puts every piece back as designed. The
+/// host sets it while its Render sheet is in front and clears it when it leaves, so the editor's own view never shows it.
+pub fn set_skins(skins: HashMap<String, [u8; 3]>) {
+    let next: HashMap<String, Color32> =
+        skins.into_iter().map(|(name, [r, g, b])| (name, Color32::from_rgb(r, g, b))).collect();
+    let mut slot = SKINS.lock().unwrap_or_else(|e| e.into_inner());
+    let same = match slot.as_ref() {
+        Some(now) => *now == next,
+        None => next.is_empty(),
+    };
+    if !same {
+        *slot = if next.is_empty() { None } else { Some(next) };
+        SKIN_GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The preview colour of a piece, if the Render sheet gave it one.
+pub(crate) fn skin_of(name: &str) -> Option<Color32> {
+    SKINS.lock().ok()?.as_ref()?.get(name).copied()
+}
+
+pub(crate) fn skin_generation() -> u64 {
+    SKIN_GENERATION.load(Ordering::Relaxed)
+}
+
+/// The pieces picked in the framing view, in the order they were picked.
+pub fn selected_bodies(app: &SolveApp) -> Vec<String> {
+    app.session
+        .selection
+        .iter()
+        .filter_map(|sel| match sel {
+            Sel::Body { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The pieces of the design the view shows, by name, in model order.
+pub fn piece_names(app: &SolveApp) -> Vec<String> {
+    crate::open_meshing::shown_world(app)
+        .bodies
+        .iter()
+        .filter(|b| app.session.body_visible(&b.name))
+        .map(|b| b.name.clone())
+        .collect()
+}
+
+/// Pick these pieces (or none).
+pub fn select_bodies(app: &mut SolveApp, names: &[String]) {
+    app.session.selection = names.iter().map(|name| Sel::Body { name: name.clone() }).collect();
+}
 
 /// The lens the framing view uses when the editor is in a parallel (orthographic) view: Blender renders in perspective,
 /// so the frame must be seen in perspective too. 30 degrees reads as a product shot without distortion.
@@ -50,7 +113,7 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, frame: Rect, margin: f64) -> 
     }
     let response = ui.interact(rect, ui.id().with("ledger_frame"), Sense::click_and_drag());
     navigate(app, ui, rect, frame, margin, &response);
-    // Nothing is picked or lit up here.
+    // Nothing lights up under the pointer: a piece lights up only when it is clicked (picked).
     app.viewport.hover = None;
     // The editor's own projection draws with its lens preference (or orthographic), whatever the camera says; this sheet
     // draws with the camera's own field of view, because that is the one Blender is given. Without this the view showed
@@ -63,6 +126,31 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, frame: Rect, margin: f64) -> 
         proj.cam = cam;
         proj
     };
+    // A click (not a drag) picks the piece under the pointer; Ctrl/Shift-click adds or removes it; a click on nothing
+    // clears. Picking is all it does: the piece is not edited, only lit up for the host's Skin tools.
+    if response.clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let body = crate::viewport::pick_3d(app, &proj, pos).into_iter().find_map(|hit| match hit {
+                Hit::Face { body, .. } | Hit::Edge { body, .. } | Hit::Vertex { body, .. } => Some(body),
+                _ => None,
+            });
+            let add = ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
+            let mut picked = selected_bodies(app);
+            match body {
+                Some(body) if add => {
+                    if let Some(at) = picked.iter().position(|name| *name == body) {
+                        picked.remove(at);
+                    } else {
+                        picked.push(body);
+                    }
+                }
+                Some(body) => picked = vec![body],
+                None if add => {}
+                None => picked.clear(),
+            }
+            select_bodies(app, &picked);
+        }
+    }
     if let Ok(mut cache) = app.viewport.display.lock() {
         cache.prepare(crate::open_meshing::shown_world(app), &proj, app.viewport.pixels_per_point());
     }
