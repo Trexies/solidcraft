@@ -11,12 +11,12 @@ use egui::{Color32, Rect, Sense};
 use solidcraft_engine::geom::Vec3;
 use solidcraft_engine::render::Camera;
 
-use crate::SolveApp;
 use crate::viewport::Hit;
+use crate::SolveApp;
 use solidcraft_engine::Sel;
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// The Render sheet's preview colours by body name: a piece listed here is drawn in that colour instead of its own, in
 /// every view, until the host clears it. Nothing is written to the design.
@@ -27,8 +27,7 @@ static SKIN_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Paint these pieces (body name -> `[r, g, b]`) in these colours; an empty map puts every piece back as designed. The
 /// host sets it while its Render sheet is in front and clears it when it leaves, so the editor's own view never shows it.
 pub fn set_skins(skins: HashMap<String, [u8; 3]>) {
-    let next: HashMap<String, Color32> =
-        skins.into_iter().map(|(name, [r, g, b])| (name, Color32::from_rgb(r, g, b))).collect();
+    let next: HashMap<String, Color32> = skins.into_iter().map(|(name, [r, g, b])| (name, Color32::from_rgb(r, g, b))).collect();
     let mut slot = SKINS.lock().unwrap_or_else(|e| e.into_inner());
     let same = match slot.as_ref() {
         Some(now) => *now == next,
@@ -89,20 +88,13 @@ pub fn close_front(app: &mut SolveApp) {
 /// from the bodies the editor already holds, so nothing is rebuilt.
 pub fn export_front(app: &mut SolveApp, obj: &std::path::Path) -> Result<serde_json::Value, String> {
     let measured = app.session.execute("inspect.measure", &serde_json::json!({})).map_err(|e| e.to_string())?;
-    app.session
-        .execute("file.export", &serde_json::json!({ "path": obj.to_string_lossy() }))
-        .map_err(|e| e.to_string())?;
+    app.session.execute("file.export", &serde_json::json!({ "path": obj.to_string_lossy() })).map_err(|e| e.to_string())?;
     Ok(measured)
 }
 
 /// The pieces of the design the view shows, by name, in model order.
 pub fn piece_names(app: &SolveApp) -> Vec<String> {
-    crate::open_meshing::shown_world(app)
-        .bodies
-        .iter()
-        .filter(|b| app.session.body_visible(&b.name))
-        .map(|b| b.name.clone())
-        .collect()
+    crate::open_meshing::shown_world(app).bodies.iter().filter(|b| app.session.body_visible(&b.name)).map(|b| b.name.clone()).collect()
 }
 
 /// Pick these pieces (or none).
@@ -219,13 +211,7 @@ pub fn fit_frame(app: &mut SolveApp, view: Rect, frame: Rect, margin: f64) {
 
 fn box_corners(lo: Vec3, hi: Vec3) -> Vec<Vec3> {
     (0..8)
-        .map(|i| {
-            Vec3::new(
-                if i & 1 == 0 { lo.x } else { hi.x },
-                if i & 2 == 0 { lo.y } else { hi.y },
-                if i & 4 == 0 { lo.z } else { hi.z },
-            )
-        })
+        .map(|i| Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }))
         .collect()
 }
 
@@ -276,16 +262,13 @@ fn fit_corners(cam: &mut Camera, corners: &[Vec3], half_w: f64, half_h: f64) {
 
 /// Left drag turns, right/middle drag or Shift + left drag moves, the wheel zooms, a double click fits the frame.
 fn navigate(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, frame: Rect, margin: f64, response: &egui::Response) {
-    let (delta, shift, scroll, hover) =
-        ui.input(|i| (i.pointer.delta(), i.modifiers.shift, i.smooth_scroll_delta.y, i.pointer.hover_pos()));
+    let (delta, shift, scroll, hover) = ui.input(|i| (i.pointer.delta(), i.modifiers.shift, i.smooth_scroll_delta.y, i.pointer.hover_pos()));
     if response.drag_started() {
         app.viewport.orbit_pivot = None;
         app.viewport.orbit_free = None;
     }
     let primary = response.dragged_by(egui::PointerButton::Primary);
-    let pan = response.dragged_by(egui::PointerButton::Secondary)
-        || response.dragged_by(egui::PointerButton::Middle)
-        || (primary && shift);
+    let pan = response.dragged_by(egui::PointerButton::Secondary) || response.dragged_by(egui::PointerButton::Middle) || (primary && shift);
     if pan && delta != egui::Vec2::ZERO {
         pan_by(&mut app.cam, rect, delta);
     } else if primary && delta != egui::Vec2::ZERO {
@@ -307,6 +290,17 @@ fn pan_by(cam: &mut Camera, rect: Rect, delta: egui::Vec2) {
     let per_point = 2.0 * cam.half_height() / f64::from(rect.height().max(1.0));
     let (right, up, _) = cam.basis();
     cam.target = cam.target - right * (f64::from(delta.x) * per_point) + up * (f64::from(delta.y) * per_point);
+}
+
+/// Quit as the title bar's × does: asks "save changes?" for each unsaved design, then closes the window. For Ledger's own
+/// sheets, which close the window themselves (the Render sheet asks "Close Ledger?" first).
+pub fn quit(app: &mut SolveApp) {
+    crate::documents::request_quit(app);
+}
+
+/// Whether a quit is waiting on the "save changes?" question - drawn only on the editor's own sheet.
+pub fn quit_asking(app: &SolveApp) -> bool {
+    app.docs.quitting.is_some() && app.docs.closing.is_some()
 }
 
 #[cfg(test)]
