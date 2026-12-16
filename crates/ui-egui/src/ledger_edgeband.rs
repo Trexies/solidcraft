@@ -128,6 +128,9 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
     let mut left = 0usize;
     // The panels a band went into, each once: healed at the end of the pass, not per strip.
     let mut panels: Vec<String> = Vec::new();
+    // Which edges of which panel carry a band (`length-`, `length+`, `width-`, `width+`): the saw cuts a banded panel
+    // short by the band's thickness on each banded edge (Ledger's cut file).
+    let mut banded: Vec<(String, Vec<&'static str>)> = Vec::new();
     for index in order {
         if gone[index] {
             continue;
@@ -185,6 +188,7 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
             if joined {
                 merged += 1;
                 gone[index] = true;
+                note_band(&mut banded, &bodies[partner].name, banded_sides(band, &bodies[partner], true));
                 if !panels.contains(&bodies[partner].name) {
                     panels.push(bodies[partner].name.clone());
                 }
@@ -197,6 +201,7 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
                 if gone_ok {
                     removed += 1;
                     gone[index] = true;
+                    note_band(&mut banded, &bodies[partner].name, banded_sides(band, &bodies[partner], true));
                 } else {
                     left += 1;
                 }
@@ -253,6 +258,7 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
         if joined {
             merged += 1;
             gone[index] = true;
+            note_band(&mut banded, &bodies[panel].name, banded_sides(band, &bodies[panel], false));
             if !panels.contains(&bodies[panel].name) {
                 panels.push(bodies[panel].name.clone());
             }
@@ -264,6 +270,7 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
             if gone_ok {
                 removed += 1;
                 gone[index] = true;
+                note_band(&mut banded, &bodies[panel].name, banded_sides(band, &bodies[panel], false));
             } else {
                 left += 1;
             }
@@ -284,10 +291,109 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
         report.faces_dissolved += dissolved("faces_dissolved");
         report.edges_dissolved += dissolved("edges_dissolved");
     }
+    if !banded.is_empty() {
+        record_bands(app, &banded);
+    }
     report.joined = merged;
     report.removed = removed;
     report.left = left;
     report
+}
+
+/// The design's record of banded edges, under `shop.ledger.bands`: panel name to the edges that carry a band. Added to
+/// what is there (a second pass, or the ribbon button after an import, adds edges and never forgets one).
+pub(crate) const BANDS_KEY: &str = "bands";
+
+fn record_bands(app: &mut crate::SolveApp, banded: &[(String, Vec<&'static str>)]) {
+    let mut all = crate::ledger_boards::ledger_meta(app).get(BANDS_KEY).and_then(Value::as_object).cloned().unwrap_or_default();
+    for (panel, sides) in banded {
+        let mut edges: Vec<String> = all
+            .get(panel)
+            .and_then(|record| record.get("edges"))
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        for side in sides {
+            if !edges.iter().any(|e| e == side) {
+                edges.push((*side).to_owned());
+            }
+        }
+        edges.sort();
+        all.insert(panel.clone(), json!({ "edges": edges }));
+    }
+    crate::ledger_boards::set_ledger_entry(app, BANDS_KEY, Value::Object(all));
+}
+
+fn note_band(banded: &mut Vec<(String, Vec<&'static str>)>, panel: &str, sides: Vec<&'static str>) {
+    if sides.is_empty() {
+        return;
+    }
+    match banded.iter_mut().find(|(name, _)| name == panel) {
+        Some((_, list)) => {
+            for side in sides {
+                if !list.contains(&side) {
+                    list.push(side);
+                }
+            }
+        }
+        None => banded.push((panel.to_owned(), sides)),
+    }
+}
+
+/// The edges of `panel` a band covers, in the panel's own terms - its axes sorted the way Ledger reads a board (length the
+/// longest, width the middle, thickness the shortest), so the record does not depend on how the panel stands in the room:
+/// `length-` / `length+` are its two ends (a band there makes the board shorter), `width-` / `width+` its two long edges.
+/// A ring round the panel (`ring`) bands all four. A band lying on the panel's face, not an edge, bands none.
+fn banded_sides(band: &Box3, panel: &Box3, ring: bool) -> Vec<&'static str> {
+    let p = panel.size();
+    let mut axes = [0usize, 1, 2];
+    axes.sort_by(|a, b| p[*a].total_cmp(&p[*b]));
+    let (thick_axis, width_axis, length_axis) = (axes[0], axes[1], axes[2]);
+    if ring {
+        // A wrap on the panel's own outline: the edges it stands proud of carry the band; a wrap flush all round, all four.
+        let mut sides = Vec::new();
+        for (axis, low, high) in [(length_axis, "length-", "length+"), (width_axis, "width-", "width+")] {
+            if band.lo[axis] < panel.lo[axis] - 0.5 {
+                sides.push(low);
+            }
+            if band.hi[axis] > panel.hi[axis] + 0.5 {
+                sides.push(high);
+            }
+        }
+        if sides.is_empty() {
+            sides = vec!["length-", "length+", "width-", "width+"];
+        }
+        return sides;
+    }
+    let b = band.size();
+    let mut band_axes = [0usize, 1, 2];
+    band_axes.sort_by(|x, y| b[*x].total_cmp(&b[*y]));
+    // The axis the band is thin across is the edge's outward direction, for a strip; for an angle (two short sides) the
+    // band runs along its long axis, and the edge it covers is the panel's in-plane axis across that.
+    let normal = if b[band_axes[0]] <= BAND_MM {
+        band_axes[0]
+    } else {
+        let along = band_axes[2];
+        if along == length_axis {
+            width_axis
+        } else if along == width_axis {
+            length_axis
+        } else {
+            return Vec::new();
+        }
+    };
+    if normal == thick_axis {
+        return Vec::new();
+    }
+    let band_mid = (band.lo[normal] + band.hi[normal]) / 2.0;
+    let panel_mid = (panel.lo[normal] + panel.hi[normal]) / 2.0;
+    let low = band_mid < panel_mid;
+    match (normal == length_axis, low) {
+        (true, true) => vec!["length-"],
+        (true, false) => vec!["length+"],
+        (false, true) => vec!["width-"],
+        (false, false) => vec!["width+"],
+    }
 }
 
 /// A band that fills only part of its own box is a hollow shell - the drawing's way of drawing an edge, not a solid strip.
@@ -450,6 +556,25 @@ fn grow_to_ring(band: &Box3, panel: &Box3, core: &[Face], ring: &[Face]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A strip on a panel's end bands its length; one along its long edge bands its width; one on its face bands nothing;
+    /// a ring bands all four - whichever way the panel stands.
+    #[test]
+    fn a_band_names_the_edge_it_is_on() {
+        // A 1200 x 600 x 25 panel lying flat (x along its length), and a 2 mm strip on each kind of edge.
+        let panel = body("top", [0.0, 0.0, 0.0], [1200.0, 600.0, 25.0]);
+        assert_eq!(banded_sides(&body("b", [1200.0, 0.0, 0.0], [1202.0, 600.0, 25.0]), &panel, false), vec!["length+"]);
+        assert_eq!(banded_sides(&body("b", [-2.0, 0.0, 0.0], [0.0, 600.0, 25.0]), &panel, false), vec!["length-"]);
+        assert_eq!(banded_sides(&body("b", [0.0, -2.0, 0.0], [1200.0, 0.0, 25.0]), &panel, false), vec!["width-"]);
+        assert!(banded_sides(&body("b", [0.0, 0.0, 25.0], [1200.0, 600.0, 27.0]), &panel, false).is_empty());
+        assert_eq!(banded_sides(&panel, &panel, true).len(), 4);
+        // A wrap two millimetres proud of both long edges only.
+        assert_eq!(banded_sides(&body("w", [0.0, -2.0, 0.0], [1200.0, 602.0, 25.0]), &panel, true), vec!["width-", "width+"]);
+        // The same panel standing up, its length now along z: the record is the same.
+        let side = body("side", [0.0, 0.0, 0.0], [25.0, 600.0, 1200.0]);
+        assert_eq!(banded_sides(&body("b", [0.0, 0.0, 1200.0], [25.0, 600.0, 1202.0]), &side, false), vec!["length+"]);
+        assert_eq!(banded_sides(&body("b", [0.0, 600.0, 0.0], [25.0, 602.0, 1200.0]), &side, false), vec!["width+"]);
+    }
 
     fn body(name: &str, lo: [f64; 3], hi: [f64; 3]) -> Box3 {
         Box3 { name: name.into(), lo, hi, volume: 0.0 }
