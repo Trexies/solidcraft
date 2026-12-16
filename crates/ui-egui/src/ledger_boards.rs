@@ -136,19 +136,6 @@ fn renamed_records(
             .collect();
         meta.insert(GRAIN_KEY.to_owned(), json!(turned.into_iter().collect::<Vec<_>>()));
     }
-    // The banded edges are kept by panel name, as the board limits are.
-    if let Some(bands) = meta.get("bands").and_then(serde_json::Value::as_object).cloned() {
-        let mut out = serde_json::Map::new();
-        for (name, record) in bands.iter().filter(|(name, _)| new_of(name).is_none()) {
-            out.insert(name.clone(), record.clone());
-        }
-        for (name, record) in &bands {
-            if let Some(new) = new_of(name) {
-                out.insert(new, record.clone());
-            }
-        }
-        meta.insert("bands".to_owned(), serde_json::Value::Object(out));
-    }
     // The hole list names each hole's board: a renamed board keeps its holes.
     if let Some(holes) = meta.get_mut("bores").and_then(|bores| bores.get_mut("holes")).and_then(serde_json::Value::as_array_mut) {
         for hole in holes {
@@ -2347,10 +2334,6 @@ mod tests {
         assert_eq!(moved["boards"]["side"]["material"], "Asian Night");
         assert_eq!(moved["boards"]["side (2)"]["material"], "Classic White");
         assert_eq!(moved["grain_across"], serde_json::json!(["panel - front", "side (2)"]));
-        let records = serde_json::json!({"bands": {"Part (10)": {"edges": ["length+"]}, "top": {"edges": ["width-"]}}});
-        let moved = renamed_records(records.as_object().cloned().unwrap(), &renamed);
-        assert_eq!(moved["bands"]["side"]["edges"][0], "length+");
-        assert_eq!(moved["bands"]["top"]["edges"][0], "width-");
         let records = serde_json::json!({"bores": {"holes": [{"board": "Part (10)", "x": 1.0}, {"board": "top", "x": 2.0}]}});
         let moved = renamed_records(records.as_object().cloned().unwrap(), &renamed);
         assert_eq!(moved["bores"]["holes"][0]["board"], "side");
