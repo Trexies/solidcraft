@@ -64,7 +64,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ledger_holes::construction::{Construction, declare_desk_links, read_desk};
 use ledger_holes::translate::{Board, Role, translate_boards};
-use ledger_holes::{Fastener, Hole, Panel, Plan, Settings, Standard, hole_at_world, plan, plan_with_standard, station_anchor};
+use ledger_holes::{Fastener, Hole, Panel, Plan, Settings, Standard, hole_at_world, plan_with_standard, station_anchor};
 use serde_json::{Value, json};
 
 /// The cam cup's cutter: the block this button has always drawn, wherever it now stands.
@@ -964,11 +964,17 @@ pub(crate) fn refile(app: &mut crate::SolveApp) {
 /// thing that turns the SOL-DKS drawing's four cams into the eleven the BOM calls for. Everything else (a cabinet, a
 /// table, an island, or no construction at all — an editor started on its own) keeps the vendor's count tables, byte
 /// for byte as before.
+///
+/// Since 2026-12-17 every product is drilled by the shop's rule (the owner): a desk by its standard, anything else - or
+/// an item with no construction - by the shop's joints, cams 4" from each end of a joint and cam -> dowel -> cam.
 fn drill(panels: &mut [Panel], roles: &[Role], construction: Option<Construction>) -> (Plan, Option<&'static str>, String) {
-    let Some(standard) = construction.and_then(Construction::standard) else {
-        return (plan(panels, &Settings::default()), None, String::new());
-    };
-    run_with(panels, roles, standard)
+    if construction == Some(Construction::Desk) {
+        if let Some(standard) = Construction::Desk.standard() {
+            return run_with(panels, roles, standard);
+        }
+    }
+    let standard = ledger_holes::construction::standard_of(construction);
+    (plan_with_standard(panels, &Settings::default(), standard, &[]), Some(standard.name), String::new())
 }
 
 /// The standard's run, and what a reader must know about the parts it was given.
