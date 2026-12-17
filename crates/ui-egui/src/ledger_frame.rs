@@ -11,12 +11,12 @@ use egui::{Color32, Rect, Sense};
 use solidcraft_engine::geom::Vec3;
 use solidcraft_engine::render::Camera;
 
-use crate::viewport::Hit;
 use crate::SolveApp;
+use crate::viewport::Hit;
 use solidcraft_engine::Sel;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The Render sheet's preview colours by body name: a piece listed here is drawn in that colour instead of its own, in
 /// every view, until the host clears it. Nothing is written to the design.
@@ -128,6 +128,28 @@ pub fn settled(app: &SolveApp) -> bool {
 /// Draw the framing view filling `ui` and take camera gestures. `frame` is the picture's rectangle inside it (centred),
 /// which a double click fits the product to with `margin` left clear.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui, frame: Rect, margin: f64) -> egui::Response {
+    in_picture_style(app, |app| show_shaded(app, ui, frame, margin))
+}
+
+/// The style the picture is framed in: shaded with edges, whatever the editor was left in.
+const PICTURE_STYLE: u8 = 0;
+
+/// Run `f` with the view in [`PICTURE_STYLE`], then give the editor back its own style. The editor's view style is
+/// shared with this sheet, so an editor left in the Ledger tab's **edges** view (or any wireframe) drew the framing
+/// view as outlines with every cam showing. The edges view's own switch is put back too: the viewport ends it whenever
+/// it draws out of wireframe, and the operator's edges view must still be on when they go back to the editor.
+fn in_picture_style<R>(app: &mut SolveApp, f: impl FnOnce(&mut SolveApp) -> R) -> R {
+    use std::sync::atomic::Ordering::Relaxed;
+    let style = app.ui.visual_style;
+    let edges_view = crate::ledger_boards::WIREFRAME_ON.load(Relaxed);
+    app.ui.visual_style = PICTURE_STYLE;
+    let answer = f(app);
+    app.ui.visual_style = style;
+    crate::ledger_boards::WIREFRAME_ON.store(edges_view, Relaxed);
+    answer
+}
+
+fn show_shaded(app: &mut SolveApp, ui: &mut egui::Ui, frame: Rect, margin: f64) -> egui::Response {
     let rect = ui.max_rect();
     // The sheet owns the camera: a fit or a view animation the editor queued for its own view is not applied here.
     app.pending_fit = None;
@@ -324,6 +346,20 @@ mod tests {
             worst = worst.max(x).max(y);
         }
         assert!(worst > 0.97, "the fit leaves too much room: {worst}");
+    }
+
+    #[test]
+    fn the_picture_is_framed_shaded_and_the_editor_keeps_its_edges_view() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut app = SolveApp::new(Default::default(), Default::default());
+        app.ui.visual_style = 2;
+        crate::ledger_boards::WIREFRAME_ON.store(true, Relaxed);
+        let (style, hardware) = in_picture_style(&mut app, |app| (app.ui.visual_style, crate::ledger_boards::solid_hardware(app)));
+        assert_eq!(style, PICTURE_STYLE, "the framing view draws shaded");
+        assert!(!hardware, "no solid hardware over outlines in the picture");
+        assert_eq!(app.ui.visual_style, 2, "the editor is still in wireframe");
+        assert!(crate::ledger_boards::solid_hardware(&app), "and its edges view is still on");
+        crate::ledger_boards::WIREFRAME_ON.store(false, Relaxed);
     }
 
     #[test]
