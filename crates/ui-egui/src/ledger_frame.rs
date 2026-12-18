@@ -21,6 +21,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// The Render sheet's preview colours by body name: a piece listed here is drawn in that colour instead of its own, in
 /// every view, until the host clears it. Nothing is written to the design.
 static SKINS: Mutex<Option<HashMap<String, Color32>>> = Mutex::new(None);
+
+/// A point the host asks about (a skin dragged over the view): the piece under it is worked out in the next [`show`].
+static PROBE: Mutex<Option<egui::Pos2>> = Mutex::new(None);
+static PROBED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Ask which piece is under `at` (screen points) from the next frame on; `None` stops asking.
+pub fn probe(at: Option<egui::Pos2>) {
+    *PROBE.lock().unwrap() = at;
+    if at.is_none() {
+        *PROBED.lock().unwrap() = None;
+    }
+}
+
+/// The piece under the point last asked about, as of the last frame drawn.
+pub fn probed() -> Option<String> {
+    PROBED.lock().unwrap().clone()
+}
 /// Moves whenever [`SKINS`] changes, so the viewport rebuilds its scene.
 static SKIN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -174,6 +191,18 @@ fn show_shaded(app: &mut SolveApp, ui: &mut egui::Ui, frame: Rect, margin: f64) 
         proj.cam = cam;
         proj
     };
+    let asked = *PROBE.lock().unwrap();
+    if let Some(at) = asked {
+        let body = if rect.contains(at) {
+            crate::viewport::pick_3d(app, &proj, at).into_iter().find_map(|hit| match hit {
+                Hit::Face { body, .. } | Hit::Edge { body, .. } | Hit::Vertex { body, .. } => Some(body),
+                _ => None,
+            })
+        } else {
+            None
+        };
+        *PROBED.lock().unwrap() = body;
+    }
     // A click (not a drag) picks the piece under the pointer; Ctrl/Shift-click adds or removes it; a click on nothing
     // clears. Picking is all it does: the piece is not edited, only lit up for the host's Skin tools.
     if response.clicked() {
