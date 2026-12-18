@@ -25,6 +25,9 @@ pub struct Board {
     pub density_g_cm3: Option<f64>,
     /// The folder Ledger files this board in, when it files them: a place to look, not a property of the board.
     pub folder: Option<String>,
+    /// The whole way down to that folder ("Laminate Boards" > "4'x8' Laminate Boards" > "1/2\""); the menus follow it, so
+    /// same-named thickness folders under different sheet sizes stay apart. Empty: unfiled.
+    pub path: Vec<String>,
 }
 
 impl Board {
@@ -110,10 +113,7 @@ pub(crate) fn follow_renames(app: &mut SolveApp, renamed: &[(String, String)]) {
 }
 
 /// The records with every renamed body's entries under its new name; entries for bodies not renamed stay as they were.
-fn renamed_records(
-    mut meta: serde_json::Map<String, serde_json::Value>,
-    renamed: &[(String, String)],
-) -> serde_json::Map<String, serde_json::Value> {
+fn renamed_records(mut meta: serde_json::Map<String, serde_json::Value>, renamed: &[(String, String)]) -> serde_json::Map<String, serde_json::Value> {
     let new_of = |name: &str| renamed.iter().find(|(old, _)| old == name).map(|(_, new)| new.clone());
     if let Some(boards) = meta.get("boards").and_then(serde_json::Value::as_object).cloned() {
         let mut out = serde_json::Map::new();
@@ -129,11 +129,8 @@ fn renamed_records(
         meta.insert("boards".to_owned(), serde_json::Value::Object(out));
     }
     if let Some(list) = meta.get(GRAIN_KEY).and_then(serde_json::Value::as_array).cloned() {
-        let turned: std::collections::BTreeSet<String> = list
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(|name| new_of(name).unwrap_or_else(|| name.to_owned()))
-            .collect();
+        let turned: std::collections::BTreeSet<String> =
+            list.iter().filter_map(serde_json::Value::as_str).map(|name| new_of(name).unwrap_or_else(|| name.to_owned())).collect();
         meta.insert(GRAIN_KEY.to_owned(), json!(turned.into_iter().collect::<Vec<_>>()));
     }
     // The hole list names each hole's board: a renamed board keeps its holes.
@@ -523,7 +520,14 @@ pub fn parse(text: &str) -> Result<Vec<Board>, String> {
             thickness,
             density_g_cm3: number(entry, "density_g_cm3").filter(|density| *density > 0.0),
             folder: entry.get("folder").and_then(serde_json::Value::as_str).map(str::to_owned).filter(|folder| !folder.is_empty()),
+            path: Vec::new(),
         });
+        let board = boards.last_mut().expect("just pushed");
+        // An older Ledger sends the folder's name alone: one level.
+        board.path = match entry.get("folder_path").and_then(serde_json::Value::as_array) {
+            Some(path) => path.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect(),
+            None => board.folder.iter().cloned().collect(),
+        };
     }
     Ok(boards)
 }
@@ -654,8 +658,7 @@ fn is_grain(name: &str) -> bool {
 
 /// Take the first version's strip bodies out of a design that still carries them.
 fn clear_grain(app: &mut SolveApp) {
-    let names: Vec<String> =
-        app.session.world_state().bodies.iter().map(|body| body.name.clone()).filter(|name| is_grain(name)).collect();
+    let names: Vec<String> = app.session.world_state().bodies.iter().map(|body| body.name.clone()).filter(|name| is_grain(name)).collect();
     if !names.is_empty() {
         let _ = app.run("solid.remove", json!({ "bodies": names }));
     }
@@ -747,8 +750,7 @@ struct GrainCache {
     blockers: Vec<(String, [f64; 3], [f64; 3])>,
 }
 
-static GRAIN_CACHE: std::sync::Mutex<GrainCache> =
-    std::sync::Mutex::new(GrainCache { key: None, boards: Vec::new(), blockers: Vec::new() });
+static GRAIN_CACHE: std::sync::Mutex<GrainCache> = std::sync::Mutex::new(GrainCache { key: None, boards: Vec::new(), blockers: Vec::new() });
 
 fn design_key(app: &SolveApp) -> (u64, u64, usize) {
     (app.session.uid, app.session.revision, std::sync::Arc::as_ptr(&app.session.doc) as *const () as usize)
@@ -778,8 +780,7 @@ fn refresh_grain(app: &mut SolveApp) {
 
 /// The boards a selection points at: a picked body, or the body a picked face, edge or corner is on.
 fn selected_boards(app: &SolveApp) -> Vec<String> {
-    let boards: Vec<String> =
-        GRAIN_CACHE.lock().map(|cache| cache.boards.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+    let boards: Vec<String> = GRAIN_CACHE.lock().map(|cache| cache.boards.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
     for sel in &app.session.selection {
         let name = match sel {
@@ -1164,41 +1165,53 @@ fn set_subtab(ctx: &egui::Context, sub: Subtab) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::new("ledger_sub"), u8::from(sub == Subtab::Hardware)));
 }
 
+/// A level of the board menus: the boards filed right here (by material, sizes longest first), then its folders, as
+/// Ledger files them.
+#[derive(Debug, Default, PartialEq)]
+struct Shelf {
+    name: String,
+    materials: Vec<(String, Vec<Board>)>,
+    folders: Vec<Shelf>,
+}
 
-
-/// The shop's boards as the menu draws them: what nobody filed first, then one group per folder, in the order Ledger
-/// published them. Inside a group, one entry per material; inside a material, its sizes with the longest side first.
-#[allow(clippy::type_complexity)]
-fn grouped(boards: &[Board]) -> Vec<(Option<String>, Vec<(String, Vec<Board>)>)> {
-    let mut order: Vec<Option<String>> = Vec::new();
+/// The boards as a tree following each board's folder path, in the order Ledger published them.
+fn shelves(boards: &[Board]) -> Shelf {
+    let mut root = Shelf::default();
     for board in boards {
-        if !order.contains(&board.folder) {
-            order.push(board.folder.clone());
+        let mut at = &mut root;
+        for name in &board.path {
+            let i = match at.folders.iter().position(|f| &f.name == name) {
+                Some(i) => i,
+                None => {
+                    at.folders.push(Shelf { name: name.clone(), ..Shelf::default() });
+                    at.folders.len() - 1
+                }
+            };
+            at = &mut at.folders[i];
+        }
+        match at.materials.iter_mut().find(|(m, _)| *m == board.material) {
+            Some((_, sizes)) => sizes.push(board.clone()),
+            None => at.materials.push((board.material.clone(), vec![board.clone()])),
         }
     }
-    // Unfiled boards are a list of materials at the top level, so they come first whatever order Ledger published them in.
-    order.sort_by_key(|folder| folder.is_some());
+    fn sort(shelf: &mut Shelf) {
+        for (_, sizes) in &mut shelf.materials {
+            sizes.sort_by(|a, b| b.width.max(b.height).total_cmp(&a.width.max(a.height)));
+        }
+        shelf.folders.iter_mut().for_each(sort);
+    }
+    sort(&mut root);
+    root
+}
 
-    order
-        .into_iter()
-        .map(|folder| {
-            let mut names: Vec<String> = Vec::new();
-            for board in boards.iter().filter(|board| board.folder == folder) {
-                if !names.contains(&board.material) {
-                    names.push(board.material.clone());
-                }
-            }
-            let materials = names
-                .into_iter()
-                .map(|name| {
-                    let mut sizes: Vec<Board> = boards.iter().filter(|board| board.folder == folder && board.material == name).cloned().collect();
-                    sizes.sort_by(|a, b| b.width.max(b.height).total_cmp(&a.width.max(a.height)));
-                    (name, sizes)
-                })
-                .collect();
-            (folder, materials)
-        })
-        .collect()
+/// Draw a level: its boards with `leaf`, then each folder as a menu opening the next level.
+fn shelf_menu(ui: &mut egui::Ui, shelf: &Shelf, leaf: &mut dyn FnMut(&mut egui::Ui, &str, &[Board])) {
+    for (name, sizes) in &shelf.materials {
+        leaf(ui, name, sizes);
+    }
+    for folder in &shelf.folders {
+        crate::ui_kit::Menu::button(ui, &folder.name, |ui| shelf_menu(ui, folder, &mut *leaf));
+    }
 }
 
 /// What one size row says: the sheet's size, the class the shop cuts it in, and its weight when someone has weighed it.
@@ -1242,18 +1255,8 @@ fn button_width_at(ui: &egui::Ui, label: &str, ceiling: f32) -> f32 {
 
 /// The words of a label, broken so each line fits `max_width`. A single word longer than the button is left whole rather than
 /// cut - it is better to see it than to read an ellipsis.
-fn break_label(
-    painter: &egui::Painter,
-    label: &str,
-    font: &egui::FontId,
-    max_width: f32,
-) -> Vec<String> {
-    let width = |text: &str| {
-        painter
-            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
-            .size()
-            .x
-    };
+fn break_label(painter: &egui::Painter, label: &str, font: &egui::FontId, max_width: f32) -> Vec<String> {
+    let width = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
     if width(label) <= max_width {
         return vec![label.to_owned()];
     }
@@ -1261,11 +1264,7 @@ fn break_label(
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
     for word in words {
-        let candidate = if current.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{current} {word}")
-        };
+        let candidate = if current.is_empty() { word.to_owned() } else { format!("{current} {word}") };
         if width(&candidate) <= max_width || current.is_empty() {
             current = candidate;
         } else {
@@ -1287,15 +1286,7 @@ fn ribbon_button(ui: &egui::Ui, id: &str, rect: Rect, label: &str, menu: bool, o
 /// One button with an icon over its label, which is how every large button in the ribbon is drawn: the picture at the top, the
 /// word along the bottom. `None` keeps the label centred, for the short stacked buttons.
 #[allow(clippy::too_many_arguments)]
-fn ribbon_button_icon(
-    ui: &egui::Ui,
-    id: &str,
-    rect: Rect,
-    label: &str,
-    menu: bool,
-    on: bool,
-    icon: Option<&str>,
-) -> egui::Response {
+fn ribbon_button_icon(ui: &egui::Ui, id: &str, rect: Rect, label: &str, menu: bool, on: bool, icon: Option<&str>) -> egui::Response {
     let t = Tokens::get();
     let response = ui.interact(rect, ui.id().with(("ledger_button", id)), Sense::click());
     // A pressed button reads in the tab's accent, the way the ribbon's own pressed buttons do - `selected_ink` is for a
@@ -1324,11 +1315,7 @@ fn ribbon_button_icon(
     };
     for line in &lines {
         let galley = ui.painter().layout_no_wrap(line.clone(), font.clone(), ink);
-        ui.painter().galley(
-            pos2(rect.center().x - galley.size().x / 2.0, line_y),
-            galley,
-            ink,
-        );
+        ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, line_y), galley, ink);
         line_y += line_height;
     }
     let label_line_y = rect.bottom() - BUTTON_LABEL_BOTTOM - line_height;
@@ -1338,10 +1325,7 @@ fn ribbon_button_icon(
         crate::icons::paint_icon(ui.painter(), icon_rect, icon, if on { 1.0 } else { 0.9 });
     }
     if menu {
-        let arrow = Rect::from_center_size(
-            pos2(rect.right() - 7.0, label_line_y + line_height / 2.0),
-            vec2(10.0, 10.0),
-        );
+        let arrow = Rect::from_center_size(pos2(rect.right() - 7.0, label_line_y + line_height / 2.0), vec2(10.0, 10.0));
         crate::ui_kit::dropdown_indicator(ui.painter(), arrow, t.text_dim);
     }
     if response.hovered() {
@@ -1357,9 +1341,7 @@ fn group_caption(ui: &egui::Ui, area: Rect, left: f32, width: f32, caption: &str
         pos2(left + INSET, area.top() + area.height() - SECTION_HEIGHT - (INSET - 1.0)),
         vec2((width - 2.0 * INSET).max(0.0), SECTION_HEIGHT),
     );
-    let galley = ui
-        .painter()
-        .layout_no_wrap(caption.to_owned(), egui::FontId::proportional(t.font_caption), t.text_dim);
+    let galley = ui.painter().layout_no_wrap(caption.to_owned(), egui::FontId::proportional(t.font_caption), t.text_dim);
     let at = pos2(row.center().x - galley.size().x / 2.0, row.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, t.text_dim);
 }
@@ -1368,15 +1350,13 @@ fn group_caption(ui: &egui::Ui, area: Rect, left: f32, width: f32, caption: &str
 /// their own edge put two lines a pixel apart, which read as a doubled divider.
 fn group_rule(ui: &egui::Ui, area: Rect, x: f32) {
     let t = Tokens::get();
-    ui.painter().line_segment(
-        [pos2(x - PANEL_GAP * 0.5, area.top() + 2.0), pos2(x - PANEL_GAP * 0.5, area.bottom() - 1.0)],
-        t.tertiary_border(t.border),
-    );
+    ui.painter()
+        .line_segment([pos2(x - PANEL_GAP * 0.5, area.top() + 2.0), pos2(x - PANEL_GAP * 0.5, area.bottom() - 1.0)], t.tertiary_border(t.border));
 }
 
 /// The `Board ▾` button and its menu: folders, then materials, then sizes. Picking a size answers the board to add as a whole
 /// sheet; the last row of a material offers the panel form instead.
-fn board_dropdown(ui: &mut egui::Ui, rect: Rect, groups: &[(Option<String>, Vec<(String, Vec<Board>)>)]) -> (Option<Board>, Option<Board>) {
+fn board_dropdown(ui: &mut egui::Ui, rect: Rect, tree: &Shelf) -> (Option<Board>, Option<Board>) {
     let mut add: Option<Board> = None;
     let mut cut: Option<Board> = None;
     let response = ribbon_button_icon(ui, "board", rect, "Board", true, false, Some("sheet"));
@@ -1384,36 +1364,24 @@ fn board_dropdown(ui: &mut egui::Ui, rect: Rect, groups: &[(Option<String>, Vec<
     let response = ribbon_button_icon(ui, "board", rect, "Board", true, open, Some("sheet"));
     crate::scenario::publish_handle("ledger:board_menu", rect.center());
 
-    // Sizes are leaves; a material opens them beside its row, and a folder opens the materials.
-    let list = |ui: &mut egui::Ui, materials: &[(String, Vec<Board>)], add: &mut Option<Board>, cut: &mut Option<Board>| {
-        for (name, sizes) in materials {
+    // Folders open the next level; a material opens its sizes beside its row.
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        shelf_menu(ui, tree, &mut |ui, name, sizes| {
             crate::ui_kit::Menu::button(ui, name, |ui| {
                 for board in sizes {
                     if ui.selectable_label(false, board_size_label(board)).clicked() {
-                        *add = Some(board.clone());
+                        add = Some(board.clone());
                         egui::Popup::close_all(ui.ctx());
                     }
                 }
                 ui.separator();
                 if ui.selectable_label(false, "Cut a panel…").clicked() {
-                    *cut = sizes.first().cloned();
+                    cut = sizes.first().cloned();
                     egui::Popup::close_all(ui.ctx());
                 }
             });
-        }
-    };
-    egui::Popup::menu(&response)
-        .frame(crate::ui_kit::Container::menu_frame())
-        .show(|ui| {
-            for (folder, materials) in groups {
-                match folder {
-                    None => list(ui, materials, &mut add, &mut cut),
-                    Some(name) => {
-                        crate::ui_kit::Menu::button(ui, name, |ui| list(ui, materials, &mut add, &mut cut));
-                    }
-                }
-            }
         });
+    });
     (add, cut)
 }
 
@@ -1436,37 +1404,35 @@ fn grain_menu(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
     let mut show: Option<bool> = None;
     let mut turn = false;
     let mut reset = false;
-    egui::Popup::menu(&response)
-        .frame(crate::ui_kit::Container::menu_frame())
-        .show(|ui| {
-            let row = ui.selectable_label(on, "Show grain direction");
-            crate::scenario::publish_handle("ledger:grain_show", row.rect.center());
-            if row.clicked() {
-                show = Some(!on);
-                egui::Popup::close_all(ui.ctx());
-            }
-            ui.separator();
-            let label = match chosen.len() {
-                0 => "Turn grain on selected boards".to_owned(),
-                1 => format!("Turn grain on {}", chosen[0]),
-                n => format!("Turn grain on {n} selected boards"),
-            };
-            let row = ui
-                .add_enabled(!chosen.is_empty(), egui::Button::new(label).frame(false))
-                .on_disabled_hover_text("Select a board first - click it, or Ctrl+click several - then turn its grain.");
-            crate::scenario::publish_handle("ledger:grain_flip", row.rect.center());
-            if row.clicked() {
-                turn = true;
-                egui::Popup::close_all(ui.ctx());
-            }
-            let row = ui
-                .add_enabled(any_turned, egui::Button::new("All boards along their length").frame(false))
-                .on_hover_text("Put every turned board back to grain along its long side");
-            if row.clicked() {
-                reset = true;
-                egui::Popup::close_all(ui.ctx());
-            }
-        });
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        let row = ui.selectable_label(on, "Show grain direction");
+        crate::scenario::publish_handle("ledger:grain_show", row.rect.center());
+        if row.clicked() {
+            show = Some(!on);
+            egui::Popup::close_all(ui.ctx());
+        }
+        ui.separator();
+        let label = match chosen.len() {
+            0 => "Turn grain on selected boards".to_owned(),
+            1 => format!("Turn grain on {}", chosen[0]),
+            n => format!("Turn grain on {n} selected boards"),
+        };
+        let row = ui
+            .add_enabled(!chosen.is_empty(), egui::Button::new(label).frame(false))
+            .on_disabled_hover_text("Select a board first - click it, or Ctrl+click several - then turn its grain.");
+        crate::scenario::publish_handle("ledger:grain_flip", row.rect.center());
+        if row.clicked() {
+            turn = true;
+            egui::Popup::close_all(ui.ctx());
+        }
+        let row = ui
+            .add_enabled(any_turned, egui::Button::new("All boards along their length").frame(false))
+            .on_hover_text("Put every turned board back to grain along its long side");
+        if row.clicked() {
+            reset = true;
+            egui::Popup::close_all(ui.ctx());
+        }
+    });
     if let Some(wanted) = show {
         GRAIN_ON.store(wanted, std::sync::atomic::Ordering::Relaxed);
         if wanted {
@@ -1500,7 +1466,7 @@ fn grain_menu(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
     }
 }
 
-fn skin_dropdown(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, groups: &[(Option<String>, Vec<(String, Vec<Board>)>)]) {
+fn skin_dropdown(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, tree: &Shelf) {
     let selected = selected_bodies(app);
     let mut skin: Option<Board> = None;
     let response = ribbon_button_icon(ui, "skin", rect, "Skin", true, false, Some("render_paint"));
@@ -1508,35 +1474,31 @@ fn skin_dropdown(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, groups: &[(O
     let response = ribbon_button_icon(ui, "skin", rect, "Skin", true, open, Some("render_paint"));
     crate::scenario::publish_handle("ledger:skin_menu", rect.center());
 
-    let list = |ui: &mut egui::Ui, materials: &[(String, Vec<Board>)], skin: &mut Option<Board>| {
-        for (name, sizes) in materials {
-            if let Some(board) = sizes.first()
-                && ui.selectable_label(false, name).clicked()
-            {
-                *skin = Some(board.clone());
-                egui::Popup::close_all(ui.ctx());
-            }
+    // Ledger's folders, all the way down (Laminate Boards > 4'x8' > 1/2" > Asian Night): the board picked is the
+    // sheet the piece is cut from. A material stocked in more than one size in the same folder opens its sizes.
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        if selected.is_empty() {
+            ui.label(egui::RichText::new("select bodies in the model first").size(Tokens::get().font_small).color(Tokens::get().text_dim));
         }
-    };
-    egui::Popup::menu(&response)
-        .frame(crate::ui_kit::Container::menu_frame())
-        .show(|ui| {
-            if selected.is_empty() {
-                ui.label(
-                    egui::RichText::new("select bodies in the model first")
-                        .size(Tokens::get().font_small)
-                        .color(Tokens::get().text_dim),
-                );
-            }
-            for (folder, materials) in groups {
-                match folder {
-                    None => list(ui, materials, &mut skin),
-                    Some(name) => {
-                        crate::ui_kit::Menu::button(ui, name, |ui| list(ui, materials, &mut skin));
-                    }
+        shelf_menu(ui, tree, &mut |ui, name, sizes| match sizes {
+            [one] => {
+                if ui.selectable_label(false, name).on_hover_text(board_size_label(one)).clicked() {
+                    skin = Some(one.clone());
+                    egui::Popup::close_all(ui.ctx());
                 }
             }
+            _ => {
+                crate::ui_kit::Menu::button(ui, name, |ui| {
+                    for board in sizes {
+                        if ui.selectable_label(false, board_size_label(board)).clicked() {
+                            skin = Some(board.clone());
+                            egui::Popup::close_all(ui.ctx());
+                        }
+                    }
+                });
+            }
         });
+    });
     if let Some(board) = skin {
         // A picked face or edge means its body: that is what a person clicking a board's side meant.
         let chosen = crate::ledger_resize::selected(app);
@@ -1571,9 +1533,9 @@ fn skin_or_resize(app: &mut SolveApp, board: &Board, chosen: Vec<String>) {
     let markers = crate::ledger_cams::has_markers(app);
     // The resized design, run through the hole engine before anything moves: what the joints will get, and which get none.
     let after = match &plan {
-        Ok(_) => crate::ledger_resize::after_all(&boxes, &off, board.thickness)
-            .map(|after| crate::ledger_cams::dry_run(app, &after))
-            .unwrap_or_default(),
+        Ok(_) => {
+            crate::ledger_resize::after_all(&boxes, &off, board.thickness).map(|after| crate::ledger_cams::dry_run(app, &after)).unwrap_or_default()
+        }
         Err(_) => (0, 0, Vec::new()),
     };
     // What will move is selected while the preview is up, so the model shows it as well as the list does.
@@ -1643,10 +1605,7 @@ fn resize_window(app: &mut SolveApp, ctx: &egui::Context) {
                 if pending.markers.0 || pending.markers.1 {
                     ui.add_space(6.0);
                     let what = if pending.markers.1 { "cams, dowels and holes" } else { "cams and dowels" };
-                    ui.checkbox(
-                        &mut pending.recalc,
-                        format!("Recalculate {what} afterwards ({cams} cams, {dowels} dowels)"),
-                    );
+                    ui.checkbox(&mut pending.recalc, format!("Recalculate {what} afterwards ({cams} cams, {dowels} dowels)"));
                     if !pending.recalc {
                         ui.label(
                             egui::RichText::new("The ones in the design now will be in the wrong places.")
@@ -1683,11 +1642,7 @@ fn resize_window(app: &mut SolveApp, ctx: &egui::Context) {
                     // The joints moved with the boards: their fittings and holes are drawn again where they now are.
                     if pending.recalc && (pending.markers.0 || pending.markers.1) {
                         let cams = crate::ledger_cams::calc(app);
-                        let message = if pending.markers.1 {
-                            crate::ledger_cams::holes(app).message()
-                        } else {
-                            cams.message()
-                        };
+                        let message = if pending.markers.1 { crate::ledger_cams::holes(app).message() } else { cams.message() };
                         let warn = cams.is_warning();
                         app.set_status(
                             format!(
@@ -1856,18 +1811,9 @@ pub fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
     group_rule(ui, area, x);
 
     // Last - the item itself.
-    let actions = [
-        ("Merge edgebanding", "bands"),
-        ("Name parts", "name"),
-        ("Picture", "picture"),
-        ("Reload", "reload"),
-    ];
-    let widths = [
-        button_width_at(ui, "Merge edgebanding", 118.0),
-        button_width(ui, "Name parts"),
-        button_width(ui, "Picture"),
-        button_width(ui, "Reload"),
-    ];
+    let actions = [("Merge edgebanding", "bands"), ("Name parts", "name"), ("Picture", "picture"), ("Reload", "reload")];
+    let widths =
+        [button_width_at(ui, "Merge edgebanding", 118.0), button_width(ui, "Name parts"), button_width(ui, "Picture"), button_width(ui, "Reload")];
     let width = widths.iter().sum::<f32>() + BUTTON_GAP + 2.0 * INSET;
     let mut bx = x + INSET;
     for ((label, id), button) in actions.iter().zip(widths) {
@@ -1885,11 +1831,7 @@ pub fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
                     let report = crate::ledger_edgeband::merge(app);
                     let mut parts: Vec<String> = Vec::new();
                     if report.joined > 0 {
-                        parts.push(format!(
-                            "{} edgebanding {} merged",
-                            report.joined,
-                            if report.joined == 1 { "shell" } else { "shells" }
-                        ));
+                        parts.push(format!("{} edgebanding {} merged", report.joined, if report.joined == 1 { "shell" } else { "shells" }));
                     }
                     if report.edges_dissolved > 0 {
                         parts.push(format!(
@@ -1910,14 +1852,7 @@ pub fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
                     if report.left > 0 {
                         parts.push(format!("{} left alone", report.left));
                     }
-                    app.set_status(
-                        if parts.is_empty() {
-                            "no edgebanding to merge".to_owned()
-                        } else {
-                            parts.join(", ")
-                        },
-                        false,
-                    );
+                    app.set_status(if parts.is_empty() { "no edgebanding to merge".to_owned() } else { parts.join(", ") }, false);
                 }
                 "name" => {
                     let (named, unnamed) = crate::ledger_naming::name_parts(app);
@@ -1983,14 +1918,14 @@ fn materials_panel(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect, mut x: f32
         );
         return x;
     }
-    let groups = grouped(&shop_boards);
+    let tree = shelves(&shop_boards);
 
     // Boards: add a sheet, and the snap switch that belongs with moving one.
     let board_w = SQUARE;
     let snap_w = SQUARE;
     let width = board_w + snap_w + BUTTON_GAP + 2.0 * INSET;
     let board_rect = Rect::from_min_size(pos2(x + INSET, top + 2.0), vec2(board_w, BUTTON_HEIGHT));
-    let (add, cut) = board_dropdown(ui, board_rect, &groups);
+    let (add, cut) = board_dropdown(ui, board_rect, &tree);
     let mut snap = SNAP_ON.load(std::sync::atomic::Ordering::Relaxed);
     let snap_rect = Rect::from_min_size(pos2(board_rect.right() + BUTTON_GAP, top + 2.0), vec2(snap_w, BUTTON_HEIGHT));
     if ribbon_button_icon(ui, "snap", snap_rect, "snap", false, snap, Some("align")).clicked() {
@@ -2005,7 +1940,7 @@ fn materials_panel(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect, mut x: f32
     let skin_w = SQUARE;
     let width = skin_w + 2.0 * INSET;
     let skin_rect = Rect::from_min_size(pos2(x + INSET, top + 2.0), vec2(skin_w, BUTTON_HEIGHT));
-    skin_dropdown(app, ui, skin_rect, &groups);
+    skin_dropdown(app, ui, skin_rect, &tree);
     group_caption(ui, area, x, width, "Skin");
     x += width + PANEL_GAP;
 
@@ -2057,8 +1992,7 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
     let flip_width = button_width_at(ui, flip_label, 84.0) + 2.0 * INSET;
     let flip_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(flip_width - 2.0 * INSET, BUTTON_HEIGHT));
     if ribbon_button_icon(ui, "flip_cam", flip_rect, flip_label, false, false, Some("mirror")).clicked() {
-        let chosen: Vec<String> =
-            crate::ledger_resize::selected(app).into_iter().filter(|name| name.starts_with("cam ")).collect();
+        let chosen: Vec<String> = crate::ledger_resize::selected(app).into_iter().filter(|name| name.starts_with("cam ")).collect();
         if chosen.is_empty() {
             app.set_status("flip cam: select the cams to flip in the model first", true);
         } else {
@@ -2066,7 +2000,11 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
             let mut line = if flipped.done.is_empty() {
                 "nothing flipped".to_owned()
             } else {
-                format!("flipped {} to the other face of {} board - press Calc Holes to drill for it", flipped.done.join(", "), if flipped.done.len() == 1 { "its" } else { "their" })
+                format!(
+                    "flipped {} to the other face of {} board - press Calc Holes to drill for it",
+                    flipped.done.join(", "),
+                    if flipped.done.len() == 1 { "its" } else { "their" }
+                )
             };
             if !flipped.visible.is_empty() {
                 line.push_str(&format!("; check: {} now open on a face the finished piece shows", flipped.visible.join(", ")));
@@ -2119,41 +2057,39 @@ fn add_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
     let response = ribbon_button_icon(ui, "add_hardware", rect, "Add", true, open, Some("plus"));
     let mut chosen = None;
     let mut chosen_designed = None;
-    egui::Popup::menu(&response)
-        .frame(crate::ui_kit::Container::menu_frame())
-        .show(|ui| {
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        ui.label(
+            egui::RichText::new("select the two boards it joins (a foot screw: the board above the foot; a handle: the board it goes on)")
+                .size(Tokens::get().font_small)
+                .color(Tokens::get().text_dim),
+        );
+        for what in crate::ledger_insert::Add::ALL {
+            let item = ui.selectable_label(false, what.label());
+            crate::scenario::publish_handle(&format!("ledger:add:{}", what.label().to_lowercase()), item.rect.center());
+            if item.clicked() {
+                chosen = Some(what);
+                egui::Popup::close_all(ui.ctx());
+            }
+        }
+        // Hardware the shop designed in Ledger's Hardware tab: its newest version, set on the selected board.
+        let designed = crate::ledger_designed::list();
+        if !designed.is_empty() {
+            ui.separator();
             ui.label(
-                egui::RichText::new("select the two boards it joins (a foot screw: the board above the foot; a handle: the board it goes on)")
+                egui::RichText::new("designed hardware (newest version) - goes on top of the selected board")
                     .size(Tokens::get().font_small)
                     .color(Tokens::get().text_dim),
             );
-            for what in crate::ledger_insert::Add::ALL {
-                let item = ui.selectable_label(false, what.label());
-                crate::scenario::publish_handle(&format!("ledger:add:{}", what.label().to_lowercase()), item.rect.center());
+            for piece in designed {
+                let item = ui.selectable_label(false, format!("{} (v{})", piece.name, piece.version));
+                crate::scenario::publish_handle(&format!("ledger:add:hw:{}", piece.id), item.rect.center());
                 if item.clicked() {
-                    chosen = Some(what);
+                    chosen_designed = Some(piece);
                     egui::Popup::close_all(ui.ctx());
                 }
             }
-            // Hardware the shop designed in Ledger's Hardware tab: its newest version, set on the selected board.
-            let designed = crate::ledger_designed::list();
-            if !designed.is_empty() {
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("designed hardware (newest version) - goes on top of the selected board")
-                        .size(Tokens::get().font_small)
-                        .color(Tokens::get().text_dim),
-                );
-                for piece in designed {
-                    let item = ui.selectable_label(false, format!("{} (v{})", piece.name, piece.version));
-                    crate::scenario::publish_handle(&format!("ledger:add:hw:{}", piece.id), item.rect.center());
-                    if item.clicked() {
-                        chosen_designed = Some(piece);
-                        egui::Popup::close_all(ui.ctx());
-                    }
-                }
-            }
-        });
+        }
+    });
     if let Some(piece) = chosen_designed {
         match crate::ledger_designed::insert(app, &piece) {
             Ok(line) => app.set_status(line, false),
@@ -2273,7 +2209,6 @@ fn ensure_material(app: &mut SolveApp, name: &str, density: f64, colour: &str) -
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2328,8 +2263,11 @@ mod tests {
         // A rename carries the turn and the sheet limits with it, and two bodies trading names trade their records too.
         let records = serde_json::json!({"boards": {"Part (10)": {"material": "Asian Night"}, "side": {"material": "Classic White"}},
             "grain_across": ["Part (9)", "side"]});
-        let renamed = vec![("Part (10)".to_owned(), "side".to_owned()), ("side".to_owned(), "side (2)".to_owned()),
-            ("Part (9)".to_owned(), "panel - front".to_owned())];
+        let renamed = vec![
+            ("Part (10)".to_owned(), "side".to_owned()),
+            ("side".to_owned(), "side (2)".to_owned()),
+            ("Part (9)".to_owned(), "panel - front".to_owned()),
+        ];
         let moved = renamed_records(records.as_object().cloned().unwrap(), &renamed);
         assert_eq!(moved["boards"]["side"]["material"], "Asian Night");
         assert_eq!(moved["boards"]["side (2)"]["material"], "Classic White");
@@ -2418,6 +2356,7 @@ mod tests {
             height: 1829.0,
             thickness: 18.0,
             density_g_cm3: Some(0.7),
+            path: Vec::new(),
             folder: None,
         }
     }
@@ -2531,29 +2470,55 @@ mod tests {
             thickness: 19.05,
             density_g_cm3: Some(0.7),
             folder: folder.map(str::to_owned),
+            path: folder.iter().map(|f| f.to_string()).collect(),
         }
     }
 
-    /// The menu shows what nobody filed first, then one group per folder, and each material's sizes longest first.
+    /// The menu follows Ledger's folders all the way down: boards filed nowhere at the top, then each folder, and two
+    /// thickness folders of the same name under different sheet sizes stay apart.
     #[test]
-    fn the_menu_lists_unfiled_boards_first_then_folders_then_sizes() {
+    fn the_menu_follows_the_folder_tree_and_keeps_same_named_folders_apart() {
+        let filed = |material: &str, path: &[&str], width: f64| Board {
+            path: path.iter().map(|p| p.to_string()).collect(),
+            folder: path.last().map(|p| p.to_string()),
+            ..board(material, None, width)
+        };
         let boards = vec![
-            board("Blonde Surfside", Some("White oak"), 1219.0),
-            board("Asian Night", Some("White oak"), 2743.0),
-            board("Asian Night", Some("White oak"), 1219.0),
+            filed("Asian Night", &["Laminate Boards", "4'x8' Laminate Boards", "1/2\""], 2438.0),
+            filed("Black Cypress", &["Laminate Boards", "4'x8' Laminate Boards", "1/2\""], 2438.0),
+            filed("Asian Night", &["Laminate Boards", "5'x9' Laminate Boards", "1/2\""], 2743.0),
+            filed("Asian Night", &["Laminate Boards", "4'x8' Laminate Boards", "3/4\""], 2438.0),
             board("Maple", None, 2743.0),
         ];
-        let groups = grouped(&boards);
-        assert_eq!(groups.len(), 2, "one group of unfiled boards, one folder");
-        assert_eq!(groups[0].0, None);
-        assert_eq!(groups[0].1[0].0, "Maple", "unfiled boards come first, as themselves");
-        assert_eq!(groups[1].0.as_deref(), Some("White oak"));
-        // Materials keep the order Ledger published them in, which is the order the shop sees in its own library.
-        let materials: Vec<&str> = groups[1].1.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(materials, vec!["Blonde Surfside", "Asian Night"]);
-        let asian = groups[1].1.iter().find(|(name, _)| name == "Asian Night").expect("the board is listed");
-        let sizes: Vec<f64> = asian.1.iter().map(|b| b.width).collect();
-        assert_eq!(sizes, vec![2743.0, 1219.0], "longest side first");
+        let tree = shelves(&boards);
+        assert_eq!(tree.materials.len(), 1, "unfiled at the top");
+        assert_eq!(tree.materials[0].0, "Maple");
+        let laminate = &tree.folders[0];
+        assert_eq!(laminate.name, "Laminate Boards");
+        let sizes: Vec<&str> = laminate.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(sizes, vec!["4'x8' Laminate Boards", "5'x9' Laminate Boards"]);
+        let four_by_eight_half = &laminate.folders[0].folders[0];
+        assert_eq!(four_by_eight_half.name, "1/2\"");
+        let names: Vec<&str> = four_by_eight_half.materials.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(names, vec!["Asian Night", "Black Cypress"]);
+        // The 5'x9' half-inch Asian Night is its own board, not merged into the 4'x8' one.
+        assert_eq!(four_by_eight_half.materials[0].1.len(), 1);
+        assert_eq!(four_by_eight_half.materials[0].1[0].width, 2438.0);
+        assert_eq!(laminate.folders[1].folders[0].materials[0].1[0].width, 2743.0);
+    }
+
+    /// An older Ledger sends a folder's name only: one level, not lost.
+    #[test]
+    fn a_board_without_a_folder_path_uses_its_folder() {
+        let text = r##"{"format": "ledger-boards/2", "boards": [
+            {"material": "Asian Night", "colour": "#424242", "width": 2743, "height": 1829, "thickness": 19.05,
+             "folder": "3/4\""},
+            {"material": "Oak", "colour": "#424242", "width": 2743, "height": 1829, "thickness": 19.05,
+             "folder": "3/4\"", "folder_path": ["Laminate Boards", "4'x8' Laminate Boards", "3/4\""]}
+        ]}"##;
+        let boards = parse(text).expect("the file reads");
+        assert_eq!(boards[0].path, vec!["3/4\"".to_owned()]);
+        assert_eq!(boards[1].path.len(), 3);
     }
 
     /// A size row says the size and the class the shop uses, so two 3/4" boards cannot be confused.
