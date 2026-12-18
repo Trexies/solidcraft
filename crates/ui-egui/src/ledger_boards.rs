@@ -284,6 +284,66 @@ pub struct Hardware {
     pub name: String,
     pub model: String,
     pub price: f64,
+    /// The holes it makes, with the diameter and depth the shop set in Ledger's Hardware tab.
+    pub bores: Vec<ShopBore>,
+}
+
+/// One hole of a piece of hardware, as Ledger's Hardware tab sets it: which board of the joint and which surface (which
+/// of the engine's holes it is), and its size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShopBore {
+    /// `edge` (the board whose edge meets the joint), `face` (the board it meets) or `own`.
+    pub board: String,
+    /// `edge`, `front`, `back` or `foot`.
+    pub surface: String,
+    pub dia: f64,
+    pub depth: f64,
+}
+
+/// Which of the engine's holes a Hardware-tab row's bore is: a cam's edge bore is its bolt, its face bore in the edge
+/// board the housing, the face board's the pilot; a dowel's edge bore and its bore in the face board; the foot screw.
+fn hole_kind_of(kind: &str, bore: &ShopBore) -> Option<ledger_holes::HoleKind> {
+    use ledger_holes::HoleKind;
+    match (kind, bore.board.as_str(), bore.surface.as_str()) {
+        ("cam", "edge", "edge") => Some(HoleKind::EdgeBolt),
+        ("cam", "edge", _) => Some(HoleKind::CamCup),
+        ("cam", "face", _) => Some(HoleKind::MatePreHole),
+        ("dowel", "edge", "edge") => Some(HoleKind::DowelEdge),
+        ("dowel", "face", _) => Some(HoleKind::DowelMateHole),
+        ("screw", _, "foot") => Some(HoleKind::Screw),
+        _ => None,
+    }
+}
+
+/// The diameter and depth the shop set for each of the engine's holes (the first row of each kind wins). Holes with no
+/// row here keep the sizes compiled into `ledger-holes`.
+pub fn shop_hole_sizes(hardware: &[Hardware]) -> Vec<(ledger_holes::HoleKind, f64, f64)> {
+    let mut out: Vec<(ledger_holes::HoleKind, f64, f64)> = Vec::new();
+    for row in hardware {
+        for bore in &row.bores {
+            let Some(kind) = hole_kind_of(&row.kind, bore) else { continue };
+            if bore.dia > 0.0 && bore.depth > 0.0 && !out.iter().any(|(k, _, _)| *k == kind) {
+                out.push((kind, bore.dia, bore.depth));
+            }
+        }
+    }
+    out
+}
+
+/// Give each bore the size the shop set in Ledger's Hardware tab for its kind (owner, 2026-12-18: the dowel's depths
+/// edited there never reached the drill). Where a bore goes is unchanged; only its diameter and depth.
+pub fn apply_shop_sizes(bores: &mut [crate::ledger_fittings::Bore]) {
+    let sizes = shop_hole_sizes(&hardware(false).0);
+    apply_sizes(&sizes, bores);
+}
+
+fn apply_sizes(sizes: &[(ledger_holes::HoleKind, f64, f64)], bores: &mut [crate::ledger_fittings::Bore]) {
+    for bore in bores {
+        if let Some((_, dia, depth)) = sizes.iter().find(|(kind, _, _)| *kind == bore.kind) {
+            bore.dia = *dia;
+            bore.depth = *depth;
+        }
+    }
 }
 
 /// What the shop's hardware file holds.
@@ -302,6 +362,19 @@ pub fn parse_hardware(text: &str) -> Result<Vec<Hardware>, String> {
                 name,
                 model: entry.get("model").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
                 price: entry.get("price").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+                bores: entry
+                    .get("bores")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .map(|bore| {
+                                let text = |key: &str| bore.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                                let number = |key: &str| bore.get(key).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                                ShopBore { board: text("board"), surface: text("surface"), dia: number("dia"), depth: number("depth") }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
         })
         .collect())
@@ -2511,6 +2584,42 @@ mod tests {
         let rows = parse_hardware(text).expect("the file reads");
         assert_eq!(rows.len(), 2);
         assert!(parse_hardware(r#"{"hardware": []}"#).is_err(), "another file is refused");
+    }
+
+    /// The sizes set in Ledger's Hardware tab reach the drill: the dowel the owner set to 30 up the edge and 10 in the
+    /// face is bored so, the cam and the foot screw take theirs, and a hole with no row keeps the engine's size.
+    #[test]
+    fn the_hardware_tabs_sizes_are_drilled() {
+        let text = r##"{"format": "ledger-hardware/1", "hardware": [
+            {"kind": "cam", "name": "Cam lock", "bores": [
+                {"name": "bolt", "board": "edge", "surface": "edge", "dia": 8.0, "depth": 34.0},
+                {"name": "housing", "board": "edge", "surface": "front", "dia": 15.0, "depth": 12.5},
+                {"name": "pilot", "board": "face", "surface": "front", "dia": 5.0, "depth": 12.0}]},
+            {"kind": "dowel", "name": "Wooden dowel 8 x 10", "bores": [
+                {"name": "edge", "board": "edge", "surface": "edge", "dia": 8.0, "depth": 30.0},
+                {"name": "face", "board": "face", "surface": "front", "dia": 8.0, "depth": 10.0}]},
+            {"kind": "screw", "name": "Foot screw", "bores": [
+                {"name": "FootScrew", "board": "own", "surface": "foot", "dia": 6.0, "depth": 20.0}]},
+            {"kind": "hinge", "name": "Blum", "model": "71B3550"}
+        ]}"##;
+        let sizes = shop_hole_sizes(&parse_hardware(text).expect("the file reads"));
+        let bore = |kind| crate::ledger_fittings::Bore {
+            board: "side".to_owned(),
+            kind,
+            station: 1,
+            face: ledger_holes::Face::Edge,
+            mouth: [0.0; 3],
+            dir: [1.0, 0.0, 0.0],
+            dia: 1.0,
+            depth: 1.0,
+            local: [0.0; 3],
+            panel: [0.0; 3],
+        };
+        use ledger_holes::HoleKind::*;
+        let mut bores: Vec<_> = [DowelEdge, DowelMateHole, EdgeBolt, CamCup, MatePreHole, Screw, ShelfPin].into_iter().map(bore).collect();
+        apply_sizes(&sizes, &mut bores);
+        let got: Vec<(f64, f64)> = bores.iter().map(|b| (b.dia, b.depth)).collect();
+        assert_eq!(got, vec![(8.0, 30.0), (8.0, 10.0), (8.0, 34.0), (15.0, 12.5), (5.0, 12.0), (6.0, 20.0), (1.0, 1.0)]);
     }
 
     /// A board with no size cannot become a body, so it is left out rather than made wrong.

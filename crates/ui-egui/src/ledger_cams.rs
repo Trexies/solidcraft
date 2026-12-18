@@ -511,13 +511,16 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
             }
         }
     }
+    // Each bore at the size the shop set in Ledger's Hardware tab (the fitting drawn and the record kept follow it).
     let placed: Vec<Vec<crate::ledger_fittings::Bore>> = bores
         .iter()
         .map(|group| {
-            group
+            let mut group: Vec<crate::ledger_fittings::Bore> = group
                 .iter()
                 .filter_map(|hole| panels.iter().find(|panel| panel.id == hole.part_id).map(|panel| crate::ledger_fittings::bore(panel, hole)))
-                .collect()
+                .collect();
+            crate::ledger_boards::apply_shop_sizes(&mut group);
+            group
         })
         .collect();
     for (station, group) in stations.iter_mut().zip(&bores) {
@@ -857,6 +860,8 @@ fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate:
         let bodies = boxes(&measured);
         bores.extend(foot_screws(&bodies, &panels_now(&bodies)));
     }
+    // The sizes set in Ledger's Hardware tab, also over fittings placed before they were changed (owner, 2026-12-18).
+    crate::ledger_boards::apply_shop_sizes(&mut bores);
     let mut outcome = crate::ledger_fittings::mark(app, &bores, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = thin;
@@ -933,6 +938,8 @@ fn holes_inner(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcom
     } else {
         (!refused.is_empty()).then(|| "joints without hardware: a board is 1/2\" or thinner".to_owned())
     };
+    // The sizes set in Ledger's Hardware tab, also over fittings placed before they were changed (owner, 2026-12-18).
+    crate::ledger_boards::apply_shop_sizes(&mut bores);
     let mut outcome = crate::ledger_fittings::mark(app, &bores, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = refused;
