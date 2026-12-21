@@ -50,7 +50,8 @@ pub struct PinSettings {
     pub clearance: f64,
     /// The column's pitch, mm.
     pub pitch: f64,
-    /// How far short of the boards above and below the column stops (to the hole's centre), mm.
+    /// The safety space at the bottom and top of a bay, where no hole goes: the first hole is this far above the board
+    /// under the shelf, the last no nearer than this to the board over it (to the hole's centre), mm.
     pub margin: f64,
     /// How far in from the shelf's front and back edges the pins go, mm.
     pub inset: f64,
@@ -60,7 +61,7 @@ pub struct PinSettings {
 
 impl Default for PinSettings {
     fn default() -> Self {
-        PinSettings { dia: 5.0, depth: 12.0, clearance: 0.5, pitch: 32.0, margin: 25.4, inset: 50.8, below: 2.5 }
+        PinSettings { dia: 5.0, depth: 12.0, clearance: 0.5, pitch: 32.0, margin: 50.8, inset: 50.8, below: 2.5 }
     }
 }
 
@@ -162,10 +163,13 @@ pub struct PinSpot {
     pub dir: [f64; 3],
     /// The column's other holes (mouths), up and down from the pin.
     pub column: Vec<[f64; 3]>,
+    /// How far the shelf moves up (+) or down to sit on its pins: they are on the column's holes, not where the shelf
+    /// was drawn.
+    pub shift: f64,
 }
 
-/// The heights a side's column may use beside a shelf: an inch (the margin) clear of the boards above and below it in
-/// that bay, or of the side's own ends where nothing is.
+/// The bay a shelf's columns run in: from the fixed board under it to the fixed board over it (the bookcase's bottom and
+/// top, or a fixed shelf), or the side's own ends where there is none.
 fn column_range(shelf: &Box3, carried: &Carried, side: &Box3, boards: &[Box3], movable: &BTreeSet<String>) -> (f64, f64) {
     let span = carried.span;
     let depth = 1 - span;
@@ -189,12 +193,26 @@ fn column_range(shelf: &Box3, carried: &Carried, side: &Box3, boards: &[Box3], m
     (lower, upper)
 }
 
-/// Every pin of every adjustable shelf and its column. Columns on one line (the same side, the same place across its
-/// depth) are shared: a pin's own hole always stands, and a column hole too close to one already placed is left out.
-pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSettings) -> Vec<PinSpot> {
+/// The column's holes (heights) in a bay from `lower` to `upper` (owner, 2026-12-21): nothing in the safety space at
+/// the bottom and the top, the first hole right at the end of the bottom one, then one every `pitch` up to where the top
+/// one starts.
+pub(crate) fn column_heights(lower: f64, upper: f64, settings: &PinSettings) -> Vec<f64> {
+    let first = lower + settings.margin;
+    let last = upper - settings.margin;
+    if settings.pitch <= 0.0 || last < first - 1e-6 {
+        return if last >= first - 1e-6 { vec![first] } else { Vec::new() };
+    }
+    let n = ((last - first) / settings.pitch + 1e-6).floor() as i64;
+    (0..=n).map(|k| first + k as f64 * settings.pitch).collect()
+}
+
+/// Every pin of every adjustable shelf and its columns, and the shelves that cannot be pinned (their bay has no room
+/// for a hole). The pins go in the column holes nearest where the shelf was drawn, and the shelf moves onto them.
+pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSettings) -> (Vec<PinSpot>, Vec<String>) {
     let movable: BTreeSet<String> = shelves.iter().map(|c| c.shelf.clone()).collect();
     let find = |name: &str| boards.iter().find(|b| b.name == name);
     let mut spots: Vec<PinSpot> = Vec::new();
+    let mut refused = Vec::new();
     for carried in shelves {
         let Some(shelf) = find(&carried.shelf) else { continue };
         let span = carried.span;
@@ -205,10 +223,29 @@ pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSett
         } else {
             [(d0 + (d1 - d0) / 4.0, "front"), (d1 - (d1 - d0) / 4.0, "back")]
         };
-        let z = shelf.lo[2] - settings.below;
+        // One bay for both sides, so the shelf sits level: the higher of their floors and the lower of their ceilings.
+        let mut range = (f64::NEG_INFINITY, f64::INFINITY);
+        for (side_name, _) in &carried.ends {
+            if let Some(side) = find(side_name) {
+                let (lo, hi) = column_range(shelf, carried, side, boards, &movable);
+                range = (range.0.max(lo), range.1.min(hi));
+            }
+        }
+        let heights = column_heights(range.0, range.1, settings);
+        let thick = shelf.hi[2] - shelf.lo[2];
+        // A pin hole the shelf fits above (under the bay's ceiling), nearest where it was drawn.
+        let want = shelf.lo[2] - settings.below;
+        let Some(z) = heights
+            .iter()
+            .copied()
+            .filter(|z| z + settings.below + thick <= range.1 + 1e-6)
+            .min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs()))
+        else {
+            refused.push(format!("{} has no room for a hole between its safety spaces", carried.shelf));
+            continue;
+        };
+        let shift = z - want;
         for (end, (side_name, plane)) in carried.ends.iter().enumerate() {
-            let Some(side) = find(side_name) else { continue };
-            let (lower, upper) = column_range(shelf, carried, side, boards, &movable);
             let mut dir = [0.0; 3];
             dir[span] = if end == 0 { -1.0 } else { 1.0 };
             for (d, word) in across {
@@ -216,19 +253,15 @@ pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSett
                 mouth[span] = *plane;
                 mouth[depth] = d;
                 mouth[2] = z;
-                let mut column = Vec::new();
-                if settings.pitch > 0.0 {
-                    let first = ((lower + settings.margin - z) / settings.pitch).ceil() as i64;
-                    let last = ((upper - settings.margin - z) / settings.pitch).floor() as i64;
-                    for k in first..=last {
-                        if k == 0 {
-                            continue;
-                        }
+                let column = heights
+                    .iter()
+                    .filter(|h| (*h - z).abs() > 1e-6)
+                    .map(|h| {
                         let mut hole = mouth;
-                        hole[2] = z + k as f64 * settings.pitch;
-                        column.push(hole);
-                    }
-                }
+                        hole[2] = *h;
+                        hole
+                    })
+                    .collect();
                 spots.push(PinSpot {
                     shelf: carried.shelf.clone(),
                     side: side_name.clone(),
@@ -236,11 +269,13 @@ pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSett
                     mouth,
                     dir,
                     column,
+                    shift,
                 });
             }
         }
     }
-    // One line, one set of holes: the pins' own first, then each column hole that keeps clear of those placed.
+    // One line, one set of holes: the pins' own first, then each column hole not already there (shelves sharing a bay
+    // share its holes).
     let near = |a: [f64; 3], b: [f64; 3]| {
         let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
         d < settings.dia + APART
@@ -257,7 +292,7 @@ pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSett
         }
         spot.column = kept;
     }
-    spots
+    (spots, refused)
 }
 
 /// A hole at `mouth` in `panel`'s face, as the engine would write it.
@@ -372,6 +407,8 @@ pub struct PinsOutcome {
     pub resized: usize,
     pub nothing_chosen: bool,
     pub clearance: f64,
+    /// Shelves moved onto the column's holes, in words.
+    pub moved: Vec<String>,
 }
 
 impl PinsOutcome {
@@ -391,6 +428,9 @@ impl PinsOutcome {
                 if self.resized > 0 { format!(" ({} shortened)", plural(self.resized, "shelf", "shelves")) } else { String::new() },
             )
         };
+        if !self.moved.is_empty() {
+            line.push_str(&format!("; moved onto the hole grid: {}", self.moved.join(", ")));
+        }
         if self.cams_taken_off > 0 {
             line.push_str(&format!("; {} that held them taken off", plural(self.cams_taken_off, "cam/dowel", "cams/dowels")));
         }
@@ -460,7 +500,21 @@ fn calc_inner(app: &mut crate::SolveApp) -> PinsOutcome {
     let bodies = measure(app);
     let boards = boards_of(&bodies);
     let panels = crate::ledger_cams::panels_now(&bodies);
-    let spots = pin_spots(&carried, &boards, &settings);
+    let (spots, no_room) = pin_spots(&carried, &boards, &settings);
+    outcome.refused.extend(no_room);
+    // Each shelf onto its pins: they are in the column's holes, which start after the safety space.
+    let mut moved: BTreeSet<String> = BTreeSet::new();
+    for spot in &spots {
+        if spot.shift.abs() > NUDGE && moved.insert(spot.shelf.clone()) {
+            if let Err(error) =
+                app.session.execute("solid.move", &json!({ "bodies": [spot.shelf], "translate": [0.0, 0.0, spot.shift] }))
+            {
+                outcome.refused.push(format!("{} could not be moved onto its pins ({error})", spot.shelf));
+            } else {
+                outcome.moved.push(format!("{} {}{} mm", spot.shelf, if spot.shift > 0.0 { "up " } else { "down " }, trim(spot.shift.abs())));
+            }
+        }
+    }
     let mut records = crate::ledger_hand::load(app);
     let mut number = 0usize;
     let mut drawn: Vec<(String, String, Vec<crate::ledger_fittings::Bore>, Vec<([f64; 3], [f64; 3])>)> = Vec::new();
@@ -664,27 +718,41 @@ mod tests {
     }
 
     #[test]
-    fn two_pins_an_end_with_a_column_an_inch_clear_of_the_boards_above_and_below() {
+    fn two_pins_an_end_on_a_grid_from_the_safety_space_up() {
         let mut boards = bookcase();
         boards[5] = b("shelf (2)", [19.5, 0.0, 500.0], [780.5, 300.0, 519.0]);
         let settings = PinSettings::default();
         let c = carriers(&boards[5], &boards).unwrap();
-        let spots = pin_spots(&[c], &boards, &settings);
+        let (spots, refused) = pin_spots(&[c], &boards, &settings);
+        assert!(refused.is_empty());
         assert_eq!(spots.len(), 4, "two pins at each end");
         let left: Vec<&PinSpot> = spots.iter().filter(|s| s.side == "side - left").collect();
         assert_eq!(left.len(), 2);
-        // In from the front and back by the inset, just under the shelf, on the side's face, drilled into it.
         assert!((left[0].mouth[1] - 50.8).abs() < 1e-9 && (left[1].mouth[1] - 249.2).abs() < 1e-9);
-        assert!((left[0].mouth[2] - 497.5).abs() < 1e-9 && (left[0].mouth[0] - 19.0).abs() < 1e-9);
         assert_eq!(left[0].dir, [-1.0, 0.0, 0.0]);
-        // Up and down at 32 mm, from an inch above the bottom (69 + 25.4) to an inch under the fixed shelf (900 - 25.4).
-        let zs: Vec<f64> = left[0].column.iter().map(|h| h[2]).collect();
-        assert!(zs.iter().all(|z| *z >= 94.4 - 1e-9 && *z <= 874.6 + 1e-9), "{zs:?}");
-        assert!(zs.iter().all(|z| ((z - 497.5) / 32.0).fract().abs() < 1e-9), "on the pitch: {zs:?}");
-        let lowest = zs.iter().cloned().fold(f64::INFINITY, f64::min);
-        let highest = zs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        assert!(lowest - 32.0 < 94.4 && highest + 32.0 > 874.6, "as far as the margin lets it: {lowest}..{highest}");
-        assert!(!zs.contains(&497.5), "the pin's own hole is not doubled");
+        // The bay runs from the bottom's top (69) to the fixed shelf's underside (900): the first hole 2" up, at 119.8,
+        // then every 32 mm, the last no nearer than 2" to 900.
+        let mut zs: Vec<f64> = left[0].column.iter().map(|h| h[2]).collect();
+        zs.push(left[0].mouth[2]);
+        zs.sort_by(f64::total_cmp);
+        assert!((zs[0] - 119.8).abs() < 1e-9, "{zs:?}");
+        assert!(zs.windows(2).all(|w| (w[1] - w[0] - 32.0).abs() < 1e-9), "{zs:?}");
+        let top = *zs.last().unwrap();
+        assert!(top <= 900.0 - 50.8 + 1e-9 && top + 32.0 > 900.0 - 50.8, "{zs:?}");
+        // The pin is the grid hole nearest where the shelf was drawn (497.5 under it), and the shelf moves onto it.
+        let pin = left[0].mouth[2];
+        assert!(zs.contains(&pin) && (pin - 497.5).abs() <= 16.0, "{pin}");
+        assert!((left[0].shift - (pin - 497.5)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn column_heights_leave_the_safety_space_at_both_ends() {
+        let s = PinSettings { pitch: 50.0, margin: 50.8, ..PinSettings::default() };
+        let h = column_heights(0.0, 400.0, &s);
+        assert_eq!(h.first().copied(), Some(50.8));
+        assert!(h.iter().all(|z| *z <= 400.0 - 50.8 + 1e-9));
+        assert_eq!(h.len(), 6, "{h:?}");
+        assert!(column_heights(0.0, 90.0, &s).is_empty(), "no room between two 2\" spaces");
     }
 
     #[test]
@@ -695,7 +763,7 @@ mod tests {
         let settings = PinSettings::default();
         let (carried, refused) = plan(&boards, &["shelf (2)", "shelf (3)"], &settings);
         assert!(refused.is_empty());
-        let spots = pin_spots(&carried, &boards, &settings);
+        let (spots, _) = pin_spots(&carried, &boards, &settings);
         let line: Vec<[f64; 3]> = spots
             .iter()
             .filter(|s| s.side == "side - left" && s.which.ends_with("front"))
@@ -706,7 +774,6 @@ mod tests {
                 assert!((a[2] - c[2]).abs() >= settings.dia + APART - 1e-9, "{a:?} and {c:?} too close");
             }
         }
-        // The upper shelf does not stop the lower's column: only fixed boards do.
         assert!(line.iter().any(|h| h[2] > 720.0));
     }
 }
