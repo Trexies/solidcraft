@@ -82,6 +82,7 @@ fn kind_from(name: &str) -> Option<HoleKind> {
         "DowelEdge" => HoleKind::DowelEdge,
         "DowelMateHole" => HoleKind::DowelMateHole,
         "ShelfPin" => HoleKind::ShelfPin,
+        "ShelfLock" => HoleKind::ShelfLock,
         "Screw" => HoleKind::Screw,
         "HandleBolt" => HoleKind::HandleBolt,
         "Designed" => HoleKind::Designed,
@@ -315,7 +316,8 @@ pub fn check(
             .filter(|k| *k != a)
             .map(|k| (bore.mouth[k] - r - board.0[k]).min(board.1[k] - bore.mouth[k] - r))
             .fold(f64::INFINITY, f64::min);
-        if rim < RIM_MM - 1e-9 {
+        // A locking connector's cup is meant to break through the shelf's end (owner, 2026-12-21): no rim for it.
+        if rim < RIM_MM - 1e-9 && bore.kind != HoleKind::ShelfLock {
             out.push(format!("{name}: the {} bore is {:.1} mm from the edge of {} (needs {RIM_MM:.0})", short(bore.kind), rim.max(0.0), bore.board));
         }
         for (other, theirs) in others {
@@ -338,6 +340,7 @@ fn short(kind: HoleKind) -> &'static str {
         HoleKind::MatePreHole => "pilot",
         HoleKind::DowelEdge | HoleKind::DowelMateHole => "dowel",
         HoleKind::ShelfPin => "pin",
+        HoleKind::ShelfLock => "locking connector",
         HoleKind::Screw => "screw",
         HoleKind::HandleBolt => "handle bolt",
         HoleKind::Designed => "hardware",

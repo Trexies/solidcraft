@@ -281,6 +281,120 @@ pub struct Hardware {
     pub name: String,
     pub model: String,
     pub price: f64,
+    /// The holes it makes, with the diameter and depth the shop set in Ledger's Hardware tab.
+    pub bores: Vec<ShopBore>,
+    /// Its other settings (a shelf pin's layout), as Ledger's Hardware tab keeps them.
+    pub params: serde_json::Value,
+}
+
+/// One hole of a piece of hardware, as Ledger's Hardware tab sets it: which board of the joint and which surface (which
+/// of the engine's holes it is), and its size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShopBore {
+    /// `edge` (the board whose edge meets the joint), `face` (the board it meets) or `own`.
+    pub board: String,
+    /// `edge`, `front`, `back` or `foot`.
+    pub surface: String,
+    pub dia: f64,
+    pub depth: f64,
+}
+
+/// Which of the engine's holes a Hardware-tab row's bore is: a cam's edge bore is its bolt, its face bore in the edge
+/// board the housing, the face board's the pilot; a dowel's edge bore and its bore in the face board; the foot screw.
+fn hole_kind_of(kind: &str, bore: &ShopBore) -> Option<ledger_holes::HoleKind> {
+    use ledger_holes::HoleKind;
+    match (kind, bore.board.as_str(), bore.surface.as_str()) {
+        ("cam", "edge", "edge") => Some(HoleKind::EdgeBolt),
+        ("cam", "edge", _) => Some(HoleKind::CamCup),
+        ("cam", "face", _) => Some(HoleKind::MatePreHole),
+        ("dowel", "edge", "edge") => Some(HoleKind::DowelEdge),
+        ("dowel", "face", _) => Some(HoleKind::DowelMateHole),
+        ("screw", _, "foot") => Some(HoleKind::Screw),
+        ("shelf pin", _, _) => Some(HoleKind::ShelfPin),
+        _ => None,
+    }
+}
+
+/// The diameter and depth the shop set for each of the engine's holes (the first row of each kind wins). Holes with no
+/// row here keep the sizes compiled into `ledger-holes`.
+pub fn shop_hole_sizes(hardware: &[Hardware]) -> Vec<(ledger_holes::HoleKind, f64, f64)> {
+    let mut out: Vec<(ledger_holes::HoleKind, f64, f64)> = Vec::new();
+    for row in hardware {
+        for bore in &row.bores {
+            let Some(kind) = hole_kind_of(&row.kind, bore) else { continue };
+            if bore.dia > 0.0 && bore.depth > 0.0 && !out.iter().any(|(k, _, _)| *k == kind) {
+                out.push((kind, bore.dia, bore.depth));
+            }
+        }
+    }
+    out
+}
+
+/// The shop's shelf pin, from Ledger's Hardware tab (the `shelf pin` row): its hole, and in its layout the shelf's
+/// clearance, the column's pitch and margin, the pins' inset and how far under the shelf they sit. What the row does not
+/// say keeps the default.
+pub fn pin_settings() -> crate::ledger_pins::PinSettings {
+    pin_settings_from(&hardware(false).0)
+}
+
+pub fn pin_settings_from(hardware: &[Hardware]) -> crate::ledger_pins::PinSettings {
+    let mut settings = crate::ledger_pins::PinSettings::default();
+    let Some(row) = hardware.iter().find(|row| row.kind == "shelf pin") else { return settings };
+    if let Some(bore) = row.bores.iter().find(|b| b.dia > 0.0 && b.depth > 0.0) {
+        settings.dia = bore.dia;
+        settings.depth = bore.depth;
+    }
+    let number = |key: &str| row.params.get(key).and_then(serde_json::Value::as_f64).filter(|v| *v >= 0.0);
+    if let Some(v) = number("clearance_mm") {
+        settings.clearance = v;
+    }
+    if let Some(v) = number("pitch_mm") {
+        settings.pitch = v;
+    }
+    if let Some(v) = number("margin_mm") {
+        settings.margin = v;
+    }
+    if let Some(v) = number("inset_mm") {
+        settings.inset = v;
+    }
+    if let Some(v) = number("below_mm") {
+        settings.below = v;
+    }
+    // The locking connector's own row: its screw hole and its cup's bore, where the cup sits and the screw's height.
+    if let Some(lock) = hardware.iter().find(|row| row.kind == "shelf lock") {
+        if let Some(screw) = lock.bores.iter().find(|b| b.board != "own" && b.dia > 0.0 && b.depth > 0.0) {
+            settings.lock_screw_dia = screw.dia;
+            settings.lock_screw_depth = screw.depth;
+        }
+        if let Some(cup) = lock.bores.iter().find(|b| b.board == "own" && b.dia > 0.0 && b.depth > 0.0) {
+            settings.lock_bore_dia = cup.dia;
+            settings.lock_bore_depth = cup.depth;
+        }
+        let number = |key: &str| lock.params.get(key).and_then(serde_json::Value::as_f64).filter(|v| *v >= 0.0);
+        if let Some(v) = number("from_end_mm") {
+            settings.lock_from_end = v;
+        }
+        if let Some(v) = number("screw_above_mm") {
+            settings.lock_above = v;
+        }
+    }
+    settings
+}
+
+/// Give each bore the size the shop set in Ledger's Hardware tab for its kind (owner, 2026-12-18: the dowel's depths
+/// edited there never reached the drill). Where a bore goes is unchanged; only its diameter and depth.
+pub fn apply_shop_sizes(bores: &mut [crate::ledger_fittings::Bore]) {
+    let sizes = shop_hole_sizes(&hardware(false).0);
+    apply_sizes(&sizes, bores);
+}
+
+fn apply_sizes(sizes: &[(ledger_holes::HoleKind, f64, f64)], bores: &mut [crate::ledger_fittings::Bore]) {
+    for bore in bores {
+        if let Some((_, dia, depth)) = sizes.iter().find(|(kind, _, _)| *kind == bore.kind) {
+            bore.dia = *dia;
+            bore.depth = *depth;
+        }
+    }
 }
 
 /// What the shop's hardware file holds.
@@ -299,6 +413,25 @@ pub fn parse_hardware(text: &str) -> Result<Vec<Hardware>, String> {
                 name,
                 model: entry.get("model").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
                 price: entry.get("price").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+                // Ledger writes them as the JSON text it stores; an object is taken as it is.
+                params: match entry.get("params") {
+                    Some(serde_json::Value::String(text)) => serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+                    Some(other) => other.clone(),
+                    None => serde_json::Value::Null,
+                },
+                bores: entry
+                    .get("bores")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .map(|bore| {
+                                let text = |key: &str| bore.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                                let number = |key: &str| bore.get(key).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                                ShopBore { board: text("board"), surface: text("surface"), dia: number("dia"), depth: number("depth") }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             })
         })
         .collect())
@@ -1977,6 +2110,26 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
         }
     }
     crate::scenario::publish_target("ledger:camlocks", rect);
+    let mut width = width;
+    // Adjustable shelves: on pins, a button of their own (owner, 2026-12-21: Calc Camlocks is for cams and dowels).
+    let pins_label = "Calc Pins";
+    let pins_width = button_width_at(ui, pins_label, 96.0) + 2.0 * INSET;
+    let pins_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(pins_width - 2.0 * INSET, BUTTON_HEIGHT));
+    pins_dropdown(app, ui, pins_rect, pins_label);
+    crate::scenario::publish_target("ledger:calc_pins", pins_rect);
+    width += pins_width;
+    let unpin_label = "Clear Pins";
+    let unpin_width = button_width_at(ui, unpin_label, 84.0) + 2.0 * INSET;
+    let unpin_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(unpin_width - 2.0 * INSET, BUTTON_HEIGHT));
+    if ribbon_button_icon(ui, "clear_pins", unpin_rect, unpin_label, false, false, Some("delete"))
+        .on_hover_text("Take the selected shelves (or every shelf) off pins: the pins and their holes go, and the shelf is put back against its sides.")
+        .clicked()
+    {
+        let (line, warn) = crate::ledger_pins::clear(app);
+        app.set_status(line, warn);
+    }
+    crate::scenario::publish_target("ledger:clear_pins", unpin_rect);
+    width += unpin_width;
     // The bores themselves, cut into the boards: what the shop floor's machine will drill.
     let holes_label = "Calc Holes";
     let holes_width = button_width_at(ui, holes_label, 90.0) + 2.0 * INSET;
@@ -2101,6 +2254,34 @@ fn add_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
             Ok(line) => app.set_status(line, false),
             Err(why) => app.set_status(why, true),
         }
+    }
+}
+
+/// Calc Pins' dropdown (owner, 2026-12-21): the selected shelves on adjustable pins or on locking connectors.
+fn pins_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str) {
+    let response = ribbon_button_icon(ui, "calc_pins", rect, label, true, false, Some("status_pin"));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let response = ribbon_button_icon(ui, "calc_pins", rect, label, true, open, Some("status_pin"))
+        .on_hover_text("Put the selected shelves on adjustable pins or locking connectors: the clearance off each end, two at each end, and a column of holes up each side. With nothing selected, redo the shelves already on them.");
+    let mut chosen = None;
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        ui.label(
+            egui::RichText::new("select the shelves first")
+                .size(Tokens::get().font_small)
+                .color(Tokens::get().text_dim),
+        );
+        for (kind, word) in [(crate::ledger_pins::Kind::Adjustable, "Adjustable"), (crate::ledger_pins::Kind::Locking, "Locking")] {
+            let item = ui.selectable_label(false, word);
+            crate::scenario::publish_handle(&format!("ledger:calc_pins:{}", word.to_lowercase()), item.rect.center());
+            if item.clicked() {
+                chosen = Some(kind);
+                egui::Popup::close_all(ui.ctx());
+            }
+        }
+    });
+    if let Some(kind) = chosen {
+        let outcome = crate::ledger_pins::calc(app, kind);
+        app.set_status(outcome.message(), outcome.is_warning());
     }
 }
 
@@ -2450,6 +2631,42 @@ mod tests {
         let rows = parse_hardware(text).expect("the file reads");
         assert_eq!(rows.len(), 2);
         assert!(parse_hardware(r#"{"hardware": []}"#).is_err(), "another file is refused");
+    }
+
+    /// The sizes set in Ledger's Hardware tab reach the drill: the dowel the owner set to 30 up the edge and 10 in the
+    /// face is bored so, the cam and the foot screw take theirs, and a hole with no row keeps the engine's size.
+    #[test]
+    fn the_hardware_tabs_sizes_are_drilled() {
+        let text = r##"{"format": "ledger-hardware/1", "hardware": [
+            {"kind": "cam", "name": "Cam lock", "bores": [
+                {"name": "bolt", "board": "edge", "surface": "edge", "dia": 8.0, "depth": 34.0},
+                {"name": "housing", "board": "edge", "surface": "front", "dia": 15.0, "depth": 12.5},
+                {"name": "pilot", "board": "face", "surface": "front", "dia": 5.0, "depth": 12.0}]},
+            {"kind": "dowel", "name": "Wooden dowel 8 x 10", "bores": [
+                {"name": "edge", "board": "edge", "surface": "edge", "dia": 8.0, "depth": 30.0},
+                {"name": "face", "board": "face", "surface": "front", "dia": 8.0, "depth": 10.0}]},
+            {"kind": "screw", "name": "Foot screw", "bores": [
+                {"name": "FootScrew", "board": "own", "surface": "foot", "dia": 6.0, "depth": 20.0}]},
+            {"kind": "hinge", "name": "Blum", "model": "71B3550"}
+        ]}"##;
+        let sizes = shop_hole_sizes(&parse_hardware(text).expect("the file reads"));
+        let bore = |kind| crate::ledger_fittings::Bore {
+            board: "side".to_owned(),
+            kind,
+            station: 1,
+            face: ledger_holes::Face::Edge,
+            mouth: [0.0; 3],
+            dir: [1.0, 0.0, 0.0],
+            dia: 1.0,
+            depth: 1.0,
+            local: [0.0; 3],
+            panel: [0.0; 3],
+        };
+        use ledger_holes::HoleKind::*;
+        let mut bores: Vec<_> = [DowelEdge, DowelMateHole, EdgeBolt, CamCup, MatePreHole, Screw, ShelfPin].into_iter().map(bore).collect();
+        apply_sizes(&sizes, &mut bores);
+        let got: Vec<(f64, f64)> = bores.iter().map(|b| (b.dia, b.depth)).collect();
+        assert_eq!(got, vec![(8.0, 30.0), (8.0, 10.0), (8.0, 34.0), (15.0, 12.5), (5.0, 12.0), (6.0, 20.0), (1.0, 1.0)]);
     }
 
     /// A board with no size cannot become a body, so it is left out rather than made wrong.

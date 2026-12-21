@@ -73,6 +73,7 @@ const MARKER_DEEP: f64 = 14.2;
 /// The tree folder every marker is filed under; each kind gets its own folder inside it.
 const HARDWARE: &str = "Hardware";
 
+#[derive(Debug, Clone)]
 pub(crate) struct Box3 {
     pub(crate) name: String,
     pub(crate) lo: [f64; 3],
@@ -115,6 +116,8 @@ fn folder_of(name: &str) -> Option<&'static str> {
         Some("Dowels")
     } else if name.starts_with(WOODEN.word_prefix()) {
         Some(WOODEN.folder)
+    } else if name.starts_with(crate::ledger_pins::LOCK_PREFIX) {
+        Some(LOCKS)
     } else if name.starts_with("pin ") {
         Some("Shelf pins")
     } else if name.starts_with("screw ") {
@@ -127,6 +130,9 @@ fn folder_of(name: &str) -> Option<&'static str> {
         None
     }
 }
+
+/// The folder the locking shelf connectors are filed in.
+const LOCKS: &str = "Shelf locks";
 
 /// The folder Calc Holes files its markers in.
 const HOLES: &str = "Holes";
@@ -472,7 +478,11 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
         bodies
             .iter()
             .filter(|body| {
-                body.is_marker() && !kept.contains_key(&body.name) && !crate::ledger_handle::is_handle_name(&body.name)
+                body.is_marker()
+                    && !kept.contains_key(&body.name)
+                    && !crate::ledger_handle::is_handle_name(&body.name)
+                    // Shelf pins are Calc Pins' (owner, 2026-12-21: cams and pins are separate buttons).
+                    && !crate::ledger_pins::is_pin_record(&body.name)
             })
             .map(|body| body.name.clone())
             .collect();
@@ -484,7 +494,11 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
     clear_folders(app);
     let (panels, run, standard, rule) = match engine(app) {
         Ok(found) => found,
-        Err(panels) => return Outcome { panels, ..Outcome::default() },
+        Err(panels) => {
+            // What is left (shelf pins, kept fittings) goes back in its folders.
+            refile(app);
+            return Outcome { panels, ..Outcome::default() };
+        }
     };
     let mut drawn = 0usize;
     /// A carcass has tens of bores. Hundreds means the pairing is wrong, and drawing them would bury the design.
@@ -511,13 +525,16 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
             }
         }
     }
+    // Each bore at the size the shop set in Ledger's Hardware tab (the fitting drawn and the record kept follow it).
     let placed: Vec<Vec<crate::ledger_fittings::Bore>> = bores
         .iter()
         .map(|group| {
-            group
+            let mut group: Vec<crate::ledger_fittings::Bore> = group
                 .iter()
                 .filter_map(|hole| panels.iter().find(|panel| panel.id == hole.part_id).map(|panel| crate::ledger_fittings::bore(panel, hole)))
-                .collect()
+                .collect();
+            crate::ledger_boards::apply_shop_sizes(&mut group);
+            group
         })
         .collect();
     for (station, group) in stations.iter_mut().zip(&bores) {
@@ -600,6 +617,12 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
         let now = crate::ledger_hand::boxes(app);
         let mut record = kept;
         record.extend(removed);
+        // The shelf pins' records stay with their pins.
+        for (name, fitting) in crate::ledger_hand::load(app) {
+            if crate::ledger_pins::is_pin_record(&name) {
+                record.entry(name).or_insert(fitting);
+            }
+        }
         for (name, index) in &made_fittings {
             let Some(body) = now.get(name).copied() else { continue };
             let group = &placed[*index];
@@ -734,9 +757,14 @@ fn engine_on(app: &crate::SolveApp, bodies: Vec<Box3>) -> Result<(Vec<Panel>, Pl
     let current = current();
     // The roles Ledger publishes are the owner's word; a part nobody spoke about carries none and the rule decides.
     let declared_roles = current.as_ref().map(|current| &current.roles);
+    // An adjustable shelf sits on pins (Calc Pins), never on cams: it is left out of the joints - and a selection of
+    // nothing but adjustable shelves narrows nothing.
+    let adjustable = crate::ledger_pins::adjustable_in(app);
+    let selected: BTreeSet<String> = selected.into_iter().filter(|name| !adjustable.contains(name)).collect();
     let boards: Vec<Board> = bodies
         .iter()
         .filter(|body| !body.is_marker() && !crate::ledger_designed::is_hardware_body(&body.name))
+        .filter(|body| !adjustable.contains(&body.name))
         .filter(|body| selected.is_empty() || selected.contains(&body.name))
         .map(|body| Board {
             name: body.name.clone(),
@@ -857,6 +885,8 @@ fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate:
         let bodies = boxes(&measured);
         bores.extend(foot_screws(&bodies, &panels_now(&bodies)));
     }
+    // The sizes set in Ledger's Hardware tab, also over fittings placed before they were changed (owner, 2026-12-18).
+    crate::ledger_boards::apply_shop_sizes(&mut bores);
     let mut outcome = crate::ledger_fittings::mark(app, &bores, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = thin;
@@ -933,6 +963,8 @@ fn holes_inner(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcom
     } else {
         (!refused.is_empty()).then(|| "joints without hardware: a board is 1/2\" or thinner".to_owned())
     };
+    // The sizes set in Ledger's Hardware tab, also over fittings placed before they were changed (owner, 2026-12-18).
+    crate::ledger_boards::apply_shop_sizes(&mut bores);
     let mut outcome = crate::ledger_fittings::mark(app, &bores, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = refused;
@@ -966,7 +998,7 @@ pub(crate) fn refile(app: &mut crate::SolveApp) {
 /// for byte as before.
 ///
 /// Since 2026-12-17 every product is drilled by the shop's rule (the owner): a desk by its standard, anything else - or
-/// an item with no construction - by the shop's joints, cams 4" from each end of a joint and cam -> dowel -> cam.
+/// an item with no construction - by the shop's joints, cams 3" from each end of a joint and cam -> dowel -> cam.
 fn drill(panels: &mut [Panel], roles: &[Role], construction: Option<Construction>) -> (Plan, Option<&'static str>, String) {
     if construction == Some(Construction::Desk) {
         if let Some(standard) = Construction::Desk.standard() {
@@ -1037,6 +1069,7 @@ fn is_hardware_folder(group: &solidcraft_engine::doc::BrowserGroup) -> bool {
     let named = group.name == HARDWARE
         || [Fastener::Cam, Fastener::Dowel, Fastener::ShelfPin].iter().any(|f| family(*f).0 == group.name)
         || group.name == WOODEN.folder
+        || group.name == LOCKS
         || group.name == HOLES;
     named && group.items.iter().all(|item| is_marker_name(item))
 }

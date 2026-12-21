@@ -227,7 +227,9 @@ pub fn fitting_steps(fastener: Fastener, bores: &[&Bore]) -> Option<Vec<Step>> {
             let (into_mate, length, dia) = match (edge_depth, mate_depth) {
                 (Some(edge), Some(mate)) => match ledger_holes::table_rules::DowelHardware::of_bores(edge, mate) {
                     Some(dowel) if dowel.length < 40.0 => (dowel.mate_depth, dowel.length, dowel.dia),
-                    _ => (10.0, 40.0, 8.0),
+                    Some(_) => (10.0, 40.0, 8.0),
+                    // Sizes set in Ledger's Hardware tab: a dowel filling both bores.
+                    None => (mate, edge + mate, find(HoleKind::DowelEdge).map_or(8.0, |bore| bore.dia)),
                 },
                 _ => (10.0, 40.0, 8.0),
             };
