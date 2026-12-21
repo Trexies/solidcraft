@@ -973,7 +973,7 @@ pub(crate) fn refile(app: &mut crate::SolveApp) {
 /// for byte as before.
 ///
 /// Since 2026-12-17 every product is drilled by the shop's rule (the owner): a desk by its standard, anything else - or
-/// an item with no construction - by the shop's joints, cams 4" from each end of a joint and cam -> dowel -> cam.
+/// an item with no construction - by the shop's joints, cams 3" from each end of a joint and cam -> dowel -> cam.
 fn drill(panels: &mut [Panel], roles: &[Role], construction: Option<Construction>) -> (Plan, Option<&'static str>, String) {
     if construction == Some(Construction::Desk) {
         if let Some(standard) = Construction::Desk.standard() {
