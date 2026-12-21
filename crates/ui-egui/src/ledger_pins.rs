@@ -27,6 +27,28 @@ use crate::ledger_cams::Box3;
 /// Where the names of the adjustable shelves are kept, under `shop.ledger`.
 pub const KEY: &str = "adjustable_shelves";
 
+/// Where the names of the shelves held on locking connectors are kept (a part of [`KEY`]'s list).
+pub const LOCK_KEY: &str = "locking_shelves";
+
+/// Which hardware holds a shelf: the adjustable pin, or the locking connector (owner, 2026-12-21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Adjustable,
+    Locking,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Adjustable => "adjustable pins",
+            Kind::Locking => "locking connectors",
+        }
+    }
+}
+
+/// What a locking connector's body name starts with (before `pin `, so every pin pass takes it along).
+pub const LOCK_PREFIX: &str = "pin lock ";
+
 /// What a fitting record of a pin's key starts with.
 const PIN_KEY: &str = "pins|";
 
@@ -57,11 +79,35 @@ pub struct PinSettings {
     pub inset: f64,
     /// How far under the shelf's underside the pin's centre is, mm.
     pub below: f64,
+    /// The locking connector's cup: its bore in the shelf's underside, mm.
+    pub lock_bore_dia: f64,
+    pub lock_bore_depth: f64,
+    /// The connector's screw hole in the side (the same column as the pins), mm.
+    pub lock_screw_dia: f64,
+    pub lock_screw_depth: f64,
+    /// How far in from the shelf's end the cup's centre is, mm (10 with a 20 bore: the cut opens through the end).
+    pub lock_from_end: f64,
+    /// How high above the shelf's underside the screw's centre is, mm.
+    pub lock_above: f64,
 }
 
 impl Default for PinSettings {
     fn default() -> Self {
-        PinSettings { dia: 5.0, depth: 12.0, clearance: 0.5, pitch: 32.0, margin: 50.8, inset: 50.8, below: 2.5 }
+        PinSettings {
+            dia: 5.0,
+            depth: 12.0,
+            clearance: 0.5,
+            pitch: 32.0,
+            margin: 50.8,
+            inset: 50.8,
+            below: 2.5,
+            lock_bore_dia: 20.0,
+            lock_bore_depth: 12.0,
+            lock_screw_dia: 5.0,
+            lock_screw_depth: 12.0,
+            lock_from_end: 10.0,
+            lock_above: 5.0,
+        }
     }
 }
 
@@ -72,6 +118,8 @@ pub struct Carried {
     pub span: usize,
     /// The low end's side and the plane of its face the shelf meets; then the high end's.
     pub ends: [(String, f64); 2],
+    /// Held on locking connectors, not adjustable pins.
+    pub lock: bool,
 }
 
 fn size(b: &Box3, axis: usize) -> f64 {
@@ -119,6 +167,7 @@ pub(crate) fn carriers(shelf: &Box3, boards: &[Box3]) -> Result<Carried, String>
                 shelf: shelf.name.clone(),
                 span,
                 ends: [(low.name.clone(), low.hi[span]), (high.name.clone(), high.lo[span])],
+                lock: false,
             });
         }
     }
@@ -166,6 +215,10 @@ pub struct PinSpot {
     /// How far the shelf moves up (+) or down to sit on its pins: they are on the column's holes, not where the shelf
     /// was drawn.
     pub shift: f64,
+    /// A locking connector's screw hole, not an adjustable pin's.
+    pub lock: bool,
+    /// How far under the shelf's underside the hole's centre is (negative: above it, a connector's screw).
+    pub below: f64,
 }
 
 /// The bay a shelf's columns run in: from the fixed board under it to the fixed board over it (the bookcase's bottom and
@@ -233,12 +286,14 @@ pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSett
         }
         let heights = column_heights(range.0, range.1, settings);
         let thick = shelf.hi[2] - shelf.lo[2];
-        // A pin hole the shelf fits above (under the bay's ceiling), nearest where it was drawn.
-        let want = shelf.lo[2] - settings.below;
+        // A connector's screw is above the shelf's underside, a pin under it: the same holes, the shelf higher or lower.
+        let below = if carried.lock { -settings.lock_above } else { settings.below };
+        // A hole the shelf fits on (under the bay's ceiling), nearest where it was drawn.
+        let want = shelf.lo[2] - below;
         let Some(z) = heights
             .iter()
             .copied()
-            .filter(|z| z + settings.below + thick <= range.1 + 1e-6)
+            .filter(|z| z + below + thick <= range.1 + 1e-6 && z + below >= range.0 - 1e-6)
             .min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs()))
         else {
             refused.push(format!("{} has no room for a hole between its safety spaces", carried.shelf));
@@ -270,6 +325,8 @@ pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSett
                     dir,
                     column,
                     shift,
+                    lock: carried.lock,
+                    below,
                 });
             }
         }
@@ -296,20 +353,29 @@ pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSett
 }
 
 /// A hole at `mouth` in `panel`'s face, as the engine would write it.
-fn hole_in(panel: &Panel, mouth: [f64; 3], settings: &PinSettings, station: u32) -> Hole {
+fn hole_in(panel: &Panel, mouth: [f64; 3], (dia, depth): (f64, f64), station: u32, kind: HoleKind) -> Hole {
     let local = panel.frame.to_local(mouth);
     let (face, at) = if local[2] >= 0.0 {
         (Face::Front, [local[0], local[1], panel.thickness])
     } else {
         (Face::Back, [local[0], -local[1], 0.0])
     };
-    Hole { part_id: panel.id, station, kind: HoleKind::ShelfPin, face, at, dia: settings.dia, depth: settings.depth }
+    Hole { part_id: panel.id, station, kind, face, at, dia, depth }
 }
 
 /// The names of the adjustable shelves the design keeps.
 pub fn adjustable(app: &mut crate::SolveApp) -> BTreeSet<String> {
     crate::ledger_boards::ledger_meta(app)
         .get(KEY)
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// The names of the shelves on locking connectors.
+pub fn locking(app: &mut crate::SolveApp) -> BTreeSet<String> {
+    crate::ledger_boards::ledger_meta(app)
+        .get(LOCK_KEY)
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
         .unwrap_or_default()
@@ -409,20 +475,28 @@ pub struct PinsOutcome {
     pub clearance: f64,
     /// Shelves moved onto the column's holes, in words.
     pub moved: Vec<String>,
+    /// What the selected shelves were put on.
+    pub kind: Option<Kind>,
+    pub locks: usize,
 }
 
 impl PinsOutcome {
     pub fn message(&self) -> String {
         if self.nothing_chosen {
-            return "Calc Pins: select the shelves to hold on adjustable pins, then press Calc Pins".to_owned();
+            return "Calc Pins: select the shelves, then choose Adjustable or Locking under Calc Pins".to_owned();
         }
         let mut line = if self.shelves.is_empty() {
             "no shelf put on pins".to_owned()
         } else {
             format!(
-                "{} on adjustable pins: {} pins, {} holes in the sides; shelf ends {} mm clear of the sides{} - press Calc Holes to drill them",
+                "{} on {}: {}, {} holes; shelf ends {} mm clear of the sides{} - press Calc Holes to drill them",
                 if self.shelves.len() == 1 { self.shelves[0].clone() } else { format!("{} shelves", self.shelves.len()) },
-                self.pins,
+                self.kind.unwrap_or(Kind::Adjustable).word(),
+                match (self.pins, self.locks) {
+                    (p, 0) => plural(p, "pin", "pins"),
+                    (0, l) => plural(l, "locking connector", "locking connectors"),
+                    (p, l) => format!("{}, {}", plural(p, "pin", "pins"), plural(l, "locking connector", "locking connectors")),
+                },
                 self.holes,
                 trim(self.clearance),
                 if self.resized > 0 { format!(" ({} shortened)", plural(self.resized, "shelf", "shelves")) } else { String::new() },
@@ -454,22 +528,31 @@ fn trim(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// Calc Pins: the selected shelves (and those already adjustable) on pins. One undo step.
-pub fn calc(app: &mut crate::SolveApp) -> PinsOutcome {
-    crate::ledger_hand::as_one_step(app, "Calc Pins", calc_inner)
+/// Calc Pins: the selected shelves on `kind` (adjustable pins or locking connectors), and the shelves already on
+/// either redone as they were. One undo step.
+pub fn calc(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
+    crate::ledger_hand::as_one_step(app, "Calc Pins", |app| calc_inner(app, kind))
 }
 
-fn calc_inner(app: &mut crate::SolveApp) -> PinsOutcome {
+fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
     let settings = crate::ledger_boards::pin_settings();
     let bodies = measure(app);
     let boards = boards_of(&bodies);
     let selected: Vec<String> =
         crate::ledger_resize::selected(app).into_iter().filter(|n| boards.iter().any(|b| &b.name == n)).collect();
     let mut wanted = adjustable(app);
+    let mut locked = locking(app);
     // A shelf renamed or deleted since is forgotten.
     wanted.retain(|n| boards.iter().any(|b| &b.name == n));
+    locked.retain(|n| wanted.contains(n));
     wanted.extend(selected.iter().cloned());
-    let mut outcome = PinsOutcome { clearance: settings.clearance, ..PinsOutcome::default() };
+    for name in &selected {
+        match kind {
+            Kind::Locking => locked.insert(name.clone()),
+            Kind::Adjustable => locked.remove(name),
+        };
+    }
+    let mut outcome = PinsOutcome { clearance: settings.clearance, kind: Some(kind), ..PinsOutcome::default() };
     if wanted.is_empty() {
         outcome.nothing_chosen = true;
         return outcome;
@@ -478,11 +561,12 @@ fn calc_inner(app: &mut crate::SolveApp) -> PinsOutcome {
     for name in &wanted {
         let Some(shelf) = boards.iter().find(|b| &b.name == name) else { continue };
         match carriers(shelf, &boards) {
-            Ok(c) => carried.push(c),
+            Ok(c) => carried.push(Carried { lock: locked.contains(name), ..c }),
             Err(why) => outcome.refused.push(why),
         }
     }
     let shelves: BTreeSet<String> = carried.iter().map(|c| c.shelf.clone()).collect();
+    locked.retain(|n| shelves.contains(n));
     remove_pins(app, None);
     outcome.cams_taken_off = remove_cams_on(app, &shelves);
     // Each shelf cut short of its sides by the clearance.
@@ -499,7 +583,6 @@ fn calc_inner(app: &mut crate::SolveApp) -> PinsOutcome {
     }
     let bodies = measure(app);
     let boards = boards_of(&bodies);
-    let panels = crate::ledger_cams::panels_now(&bodies);
     let (spots, no_room) = pin_spots(&carried, &boards, &settings);
     outcome.refused.extend(no_room);
     // Each shelf onto its pins: they are in the column's holes, which start after the safety space.
@@ -515,8 +598,13 @@ fn calc_inner(app: &mut crate::SolveApp) -> PinsOutcome {
             }
         }
     }
+    // Measured again: the shelves have moved, and a connector's cup is bored into the shelf where it is now.
+    let bodies = measure(app);
+    let boards = boards_of(&bodies);
+    let panels = crate::ledger_cams::panels_now(&bodies);
     let mut records = crate::ledger_hand::load(app);
     let mut number = 0usize;
+    let mut lock_number = 0usize;
     let mut drawn: Vec<(String, String, Vec<crate::ledger_fittings::Bore>, Vec<([f64; 3], [f64; 3])>)> = Vec::new();
     for (index, spot) in spots.iter().enumerate() {
         let Some(panel) = panels.iter().find(|p| p.name == spot.side) else {
@@ -524,27 +612,69 @@ fn calc_inner(app: &mut crate::SolveApp) -> PinsOutcome {
             continue;
         };
         let station = u32::try_from(index + 1).unwrap_or(u32::MAX);
+        let size = if spot.lock { (settings.lock_screw_dia, settings.lock_screw_depth) } else { (settings.dia, settings.depth) };
         let mut bores: Vec<crate::ledger_fittings::Bore> = std::iter::once(spot.mouth)
             .chain(spot.column.iter().copied())
-            .map(|mouth| crate::ledger_fittings::bore(panel, &hole_in(panel, mouth, &settings, station)))
+            .map(|mouth| {
+                let kind = if spot.lock { HoleKind::ShelfLock } else { HoleKind::ShelfPin };
+                crate::ledger_fittings::bore(panel, &hole_in(panel, mouth, size, station, kind))
+            })
             .collect();
-        crate::ledger_boards::apply_shop_sizes(&mut bores);
-        number += 1;
-        while records.contains_key(&format!("pin {number}")) {
+        let mut frames: Vec<([f64; 3], [f64; 3])> = bores.iter().map(|_| (panel.frame.x, panel.frame.y)).collect();
+        let shelf_under = spot.mouth[2] + spot.below;
+        let body = if spot.lock {
+            // The cup's bore in the shelf's underside, its centre in from the shelf's end, square under the screw.
+            let (Some(shelf), Some(shelf_panel)) =
+                (boards.iter().find(|b| b.name == spot.shelf), panels.iter().find(|p| p.name == spot.shelf))
+            else {
+                outcome.refused.push(format!("{} could not be bored for its connectors", spot.shelf));
+                continue;
+            };
+            let span = if spot.dir[0].abs() > 0.5 { 0 } else { 1 };
+            let mut cup = spot.mouth;
+            cup[span] = if spot.which.starts_with("low") {
+                shelf.lo[span] + settings.lock_from_end
+            } else {
+                shelf.hi[span] - settings.lock_from_end
+            };
+            cup[2] = shelf.lo[2];
+            bores.push(crate::ledger_fittings::bore(
+                shelf_panel,
+                &hole_in(shelf_panel, cup, (settings.lock_bore_dia, settings.lock_bore_depth), station, HoleKind::ShelfLock),
+            ));
+            frames.push((shelf_panel.frame.x, shelf_panel.frame.y));
+            lock_number += 1;
+            while records.contains_key(&format!("{LOCK_PREFIX}{lock_number}")) {
+                lock_number += 1;
+            }
+            let name = format!("{LOCK_PREFIX}{lock_number}");
+            let Some(body) = crate::ledger_fittings::draw(app, &name, lock_steps(&bores[0], cup, &settings)) else { continue };
+            outcome.locks += 1;
+            body
+        } else {
+            crate::ledger_boards::apply_shop_sizes(&mut bores);
             number += 1;
-        }
-        let name = format!("pin {number}");
-        let Some(body) = crate::ledger_fittings::draw(app, &name, pin_steps(&bores[0], spot.mouth[2] + settings.below)) else { continue };
-        let frames = bores.iter().map(|_| (panel.frame.x, panel.frame.y)).collect();
-        outcome.pins += 1;
+            while records.contains_key(&format!("pin {number}")) {
+                number += 1;
+            }
+            let name = format!("pin {number}");
+            let Some(body) = crate::ledger_fittings::draw(app, &name, pin_steps(&bores[0], shelf_under)) else { continue };
+            outcome.pins += 1;
+            body
+        };
         outcome.holes += bores.len();
         drawn.push((body, format!("{PIN_KEY}{}|{}|{}", spot.shelf, spot.side, spot.which), bores, frames));
     }
     let now = crate::ledger_hand::boxes(app);
     let mut colour: Vec<String> = Vec::new();
+    let mut black: Vec<String> = Vec::new();
     for (body, key, bores, frames) in drawn {
         let Some(b) = now.get(&body).copied() else { continue };
-        colour.push(body.clone());
+        if body.starts_with(LOCK_PREFIX) {
+            black.push(body.clone());
+        } else {
+            colour.push(body.clone());
+        }
         records.insert(
             body,
             crate::ledger_hand::Fitting {
@@ -565,7 +695,12 @@ fn calc_inner(app: &mut crate::SolveApp) -> PinsOutcome {
             &json!({ "bodies": colour, "color": crate::ledger_fittings::colour(ledger_holes::Fastener::ShelfPin) }),
         );
     }
+    if !black.is_empty() {
+        // The connector as it comes: black plastic.
+        let _ = app.session.execute("appearance.assign", &json!({ "bodies": black, "color": "#2E2E30" }));
+    }
     crate::ledger_boards::set_ledger_entry(app, KEY, json!(shelves.iter().collect::<Vec<_>>()));
+    crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
     crate::ledger_cams::refile(app);
     // The shelves were picked for this; left selected, the next Calc Camlocks would narrow itself to them.
     app.session.selection.clear();
@@ -610,6 +745,33 @@ fn pin_steps(pin: &crate::ledger_fittings::Bore, shelf_under: f64) -> Vec<crate:
     ]
 }
 
+/// The locking connector as it looks (owner's pictures, 2026-12-21): the cup in its bore in the shelf, its flange on
+/// the underside, and the screw from the cup into the side's hole.
+fn lock_steps(screw: &crate::ledger_fittings::Bore, cup: [f64; 3], settings: &PinSettings) -> Vec<crate::ledger_fittings::Step> {
+    let d = screw.dir;
+    let out = [-d[0], -d[1], -d[2]];
+    const FLANGE: f64 = 21.5;
+    let tip = [screw.mouth[0] + d[0] * screw.depth.min(10.0), screw.mouth[1] + d[1] * screw.depth.min(10.0), screw.mouth[2]];
+    let reach = ((cup[0] - tip[0]).powi(2) + (cup[1] - tip[1]).powi(2)).sqrt();
+    vec![
+        crate::ledger_fittings::Step {
+            command: "solid.cylinder",
+            params: json!({ "base": cup, "axis": [0.0, 0.0, 1.0], "diameter": settings.lock_bore_dia,
+                "height": settings.lock_bore_depth.min(10.5) }),
+        },
+        crate::ledger_fittings::Step {
+            command: "solid.cylinder",
+            params: json!({ "base": cup, "axis": [0.0, 0.0, -1.0], "diameter": FLANGE.max(settings.lock_bore_dia),
+                "height": 1.0, "operation": "join" }),
+        },
+        crate::ledger_fittings::Step {
+            command: "solid.cylinder",
+            params: json!({ "base": tip, "axis": out, "diameter": settings.lock_screw_dia.min(5.0),
+                "height": reach.max(1.0), "operation": "join" }),
+        },
+    ]
+}
+
 /// Clear Pins: the selected shelves (or every adjustable one) back to fixed - their pins and holes taken away and
 /// their ends back against the sides. One undo step. Answers what was done, in words.
 pub fn clear(app: &mut crate::SolveApp) -> (String, bool) {
@@ -640,6 +802,9 @@ fn clear_inner(app: &mut crate::SolveApp) -> (String, bool) {
     }
     set.retain(|n| !going.contains(n));
     crate::ledger_boards::set_ledger_entry(app, KEY, json!(set.iter().collect::<Vec<_>>()));
+    let mut locked = locking(app);
+    locked.retain(|n| set.contains(n));
+    crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
     crate::ledger_cams::refile(app);
     (
         format!(
@@ -775,5 +940,27 @@ mod tests {
             }
         }
         assert!(line.iter().any(|h| h[2] > 720.0));
+    }
+
+    #[test]
+    fn a_locking_shelf_sits_lower_on_the_same_holes_with_its_screw_above_the_underside() {
+        let mut boards = bookcase();
+        boards[5] = b("shelf (2)", [19.5, 0.0, 500.0], [780.5, 300.0, 519.0]);
+        let settings = PinSettings::default();
+        let c = carriers(&boards[5], &boards).unwrap();
+        let (pins, _) = pin_spots(&[c.clone()], &boards, &settings);
+        let (locks, _) = pin_spots(&[Carried { lock: true, ..c }], &boards, &settings);
+        assert!(locks.iter().all(|s| s.lock && (s.below + 5.0).abs() < 1e-9));
+        // The same grid: every hole of the one is a hole of the other.
+        let grid = |spots: &[PinSpot]| {
+            let mut zs: Vec<i64> = spots[0].column.iter().chain([&spots[0].mouth]).map(|h| (h[2] * 1000.0).round() as i64).collect();
+            zs.sort();
+            zs
+        };
+        assert_eq!(grid(&pins), grid(&locks));
+        // The screw is 5 mm above the shelf's underside, so the shelf, on the hole nearest, is where the drawing had it
+        // within half a pitch.
+        let under = locks[0].mouth[2] + locks[0].below;
+        assert!((under - 500.0).abs() <= 16.0 + 1e-9, "{under}");
     }
 }

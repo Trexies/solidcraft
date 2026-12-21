@@ -116,6 +116,8 @@ fn folder_of(name: &str) -> Option<&'static str> {
         Some("Dowels")
     } else if name.starts_with(WOODEN.word_prefix()) {
         Some(WOODEN.folder)
+    } else if name.starts_with(crate::ledger_pins::LOCK_PREFIX) {
+        Some(LOCKS)
     } else if name.starts_with("pin ") {
         Some("Shelf pins")
     } else if name.starts_with("screw ") {
@@ -128,6 +130,9 @@ fn folder_of(name: &str) -> Option<&'static str> {
         None
     }
 }
+
+/// The folder the locking shelf connectors are filed in.
+const LOCKS: &str = "Shelf locks";
 
 /// The folder Calc Holes files its markers in.
 const HOLES: &str = "Holes";
@@ -1064,6 +1069,7 @@ fn is_hardware_folder(group: &solidcraft_engine::doc::BrowserGroup) -> bool {
     let named = group.name == HARDWARE
         || [Fastener::Cam, Fastener::Dowel, Fastener::ShelfPin].iter().any(|f| family(*f).0 == group.name)
         || group.name == WOODEN.folder
+        || group.name == LOCKS
         || group.name == HOLES;
     named && group.items.iter().all(|item| is_marker_name(item))
 }

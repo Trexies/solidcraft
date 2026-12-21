@@ -363,6 +363,24 @@ pub fn pin_settings_from(hardware: &[Hardware]) -> crate::ledger_pins::PinSettin
     if let Some(v) = number("below_mm") {
         settings.below = v;
     }
+    // The locking connector's own row: its screw hole and its cup's bore, where the cup sits and the screw's height.
+    if let Some(lock) = hardware.iter().find(|row| row.kind == "shelf lock") {
+        if let Some(screw) = lock.bores.iter().find(|b| b.board != "own" && b.dia > 0.0 && b.depth > 0.0) {
+            settings.lock_screw_dia = screw.dia;
+            settings.lock_screw_depth = screw.depth;
+        }
+        if let Some(cup) = lock.bores.iter().find(|b| b.board == "own" && b.dia > 0.0 && b.depth > 0.0) {
+            settings.lock_bore_dia = cup.dia;
+            settings.lock_bore_depth = cup.depth;
+        }
+        let number = |key: &str| lock.params.get(key).and_then(serde_json::Value::as_f64).filter(|v| *v >= 0.0);
+        if let Some(v) = number("from_end_mm") {
+            settings.lock_from_end = v;
+        }
+        if let Some(v) = number("screw_above_mm") {
+            settings.lock_above = v;
+        }
+    }
     settings
 }
 
@@ -2160,15 +2178,9 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
     let mut width = width;
     // Adjustable shelves: on pins, a button of their own (owner, 2026-12-21: Calc Camlocks is for cams and dowels).
     let pins_label = "Calc Pins";
-    let pins_width = button_width_at(ui, pins_label, 84.0) + 2.0 * INSET;
+    let pins_width = button_width_at(ui, pins_label, 96.0) + 2.0 * INSET;
     let pins_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(pins_width - 2.0 * INSET, BUTTON_HEIGHT));
-    if ribbon_button_icon(ui, "calc_pins", pins_rect, pins_label, false, false, Some("status_pin"))
-        .on_hover_text("Put the selected shelves on adjustable pins: cut the clearance off each end, two pins an end, and a column of holes up and down each side. With nothing selected, redo the shelves already on pins.")
-        .clicked()
-    {
-        let outcome = crate::ledger_pins::calc(app);
-        app.set_status(outcome.message(), outcome.is_warning());
-    }
+    pins_dropdown(app, ui, pins_rect, pins_label);
     crate::scenario::publish_target("ledger:calc_pins", pins_rect);
     width += pins_width;
     let unpin_label = "Clear Pins";
@@ -2306,6 +2318,34 @@ fn add_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
             Ok(line) => app.set_status(line, false),
             Err(why) => app.set_status(why, true),
         }
+    }
+}
+
+/// Calc Pins' dropdown (owner, 2026-12-21): the selected shelves on adjustable pins or on locking connectors.
+fn pins_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str) {
+    let response = ribbon_button_icon(ui, "calc_pins", rect, label, true, false, Some("status_pin"));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let response = ribbon_button_icon(ui, "calc_pins", rect, label, true, open, Some("status_pin"))
+        .on_hover_text("Put the selected shelves on adjustable pins or locking connectors: the clearance off each end, two at each end, and a column of holes up each side. With nothing selected, redo the shelves already on them.");
+    let mut chosen = None;
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        ui.label(
+            egui::RichText::new("select the shelves first")
+                .size(Tokens::get().font_small)
+                .color(Tokens::get().text_dim),
+        );
+        for (kind, word) in [(crate::ledger_pins::Kind::Adjustable, "Adjustable"), (crate::ledger_pins::Kind::Locking, "Locking")] {
+            let item = ui.selectable_label(false, word);
+            crate::scenario::publish_handle(&format!("ledger:calc_pins:{}", word.to_lowercase()), item.rect.center());
+            if item.clicked() {
+                chosen = Some(kind);
+                egui::Popup::close_all(ui.ctx());
+            }
+        }
+    });
+    if let Some(kind) = chosen {
+        let outcome = crate::ledger_pins::calc(app, kind);
+        app.set_status(outcome.message(), outcome.is_warning());
     }
 }
 
