@@ -286,6 +286,8 @@ pub struct Hardware {
     pub price: f64,
     /// The holes it makes, with the diameter and depth the shop set in Ledger's Hardware tab.
     pub bores: Vec<ShopBore>,
+    /// Its other settings (a shelf pin's layout), as Ledger's Hardware tab keeps them.
+    pub params: serde_json::Value,
 }
 
 /// One hole of a piece of hardware, as Ledger's Hardware tab sets it: which board of the joint and which surface (which
@@ -311,6 +313,7 @@ fn hole_kind_of(kind: &str, bore: &ShopBore) -> Option<ledger_holes::HoleKind> {
         ("dowel", "edge", "edge") => Some(HoleKind::DowelEdge),
         ("dowel", "face", _) => Some(HoleKind::DowelMateHole),
         ("screw", _, "foot") => Some(HoleKind::Screw),
+        ("shelf pin", _, _) => Some(HoleKind::ShelfPin),
         _ => None,
     }
 }
@@ -328,6 +331,39 @@ pub fn shop_hole_sizes(hardware: &[Hardware]) -> Vec<(ledger_holes::HoleKind, f6
         }
     }
     out
+}
+
+/// The shop's shelf pin, from Ledger's Hardware tab (the `shelf pin` row): its hole, and in its layout the shelf's
+/// clearance, the column's pitch and margin, the pins' inset and how far under the shelf they sit. What the row does not
+/// say keeps the default.
+pub fn pin_settings() -> crate::ledger_pins::PinSettings {
+    pin_settings_from(&hardware(false).0)
+}
+
+pub fn pin_settings_from(hardware: &[Hardware]) -> crate::ledger_pins::PinSettings {
+    let mut settings = crate::ledger_pins::PinSettings::default();
+    let Some(row) = hardware.iter().find(|row| row.kind == "shelf pin") else { return settings };
+    if let Some(bore) = row.bores.iter().find(|b| b.dia > 0.0 && b.depth > 0.0) {
+        settings.dia = bore.dia;
+        settings.depth = bore.depth;
+    }
+    let number = |key: &str| row.params.get(key).and_then(serde_json::Value::as_f64).filter(|v| *v >= 0.0);
+    if let Some(v) = number("clearance_mm") {
+        settings.clearance = v;
+    }
+    if let Some(v) = number("pitch_mm") {
+        settings.pitch = v;
+    }
+    if let Some(v) = number("margin_mm") {
+        settings.margin = v;
+    }
+    if let Some(v) = number("inset_mm") {
+        settings.inset = v;
+    }
+    if let Some(v) = number("below_mm") {
+        settings.below = v;
+    }
+    settings
 }
 
 /// Give each bore the size the shop set in Ledger's Hardware tab for its kind (owner, 2026-12-18: the dowel's depths
@@ -362,6 +398,12 @@ pub fn parse_hardware(text: &str) -> Result<Vec<Hardware>, String> {
                 name,
                 model: entry.get("model").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
                 price: entry.get("price").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+                // Ledger writes them as the JSON text it stores; an object is taken as it is.
+                params: match entry.get("params") {
+                    Some(serde_json::Value::String(text)) => serde_json::from_str(text).unwrap_or(serde_json::Value::Null),
+                    Some(other) => other.clone(),
+                    None => serde_json::Value::Null,
+                },
                 bores: entry
                     .get("bores")
                     .and_then(serde_json::Value::as_array)
@@ -2115,6 +2157,32 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
         }
     }
     crate::scenario::publish_target("ledger:camlocks", rect);
+    let mut width = width;
+    // Adjustable shelves: on pins, a button of their own (owner, 2026-12-21: Calc Camlocks is for cams and dowels).
+    let pins_label = "Calc Pins";
+    let pins_width = button_width_at(ui, pins_label, 84.0) + 2.0 * INSET;
+    let pins_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(pins_width - 2.0 * INSET, BUTTON_HEIGHT));
+    if ribbon_button_icon(ui, "calc_pins", pins_rect, pins_label, false, false, Some("status_pin"))
+        .on_hover_text("Put the selected shelves on adjustable pins: cut the clearance off each end, two pins an end, and a column of holes up and down each side. With nothing selected, redo the shelves already on pins.")
+        .clicked()
+    {
+        let outcome = crate::ledger_pins::calc(app);
+        app.set_status(outcome.message(), outcome.is_warning());
+    }
+    crate::scenario::publish_target("ledger:calc_pins", pins_rect);
+    width += pins_width;
+    let unpin_label = "Clear Pins";
+    let unpin_width = button_width_at(ui, unpin_label, 84.0) + 2.0 * INSET;
+    let unpin_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(unpin_width - 2.0 * INSET, BUTTON_HEIGHT));
+    if ribbon_button_icon(ui, "clear_pins", unpin_rect, unpin_label, false, false, Some("delete"))
+        .on_hover_text("Take the selected shelves (or every shelf) off pins: the pins and their holes go, and the shelf is put back against its sides.")
+        .clicked()
+    {
+        let (line, warn) = crate::ledger_pins::clear(app);
+        app.set_status(line, warn);
+    }
+    crate::scenario::publish_target("ledger:clear_pins", unpin_rect);
+    width += unpin_width;
     // The bores themselves, cut into the boards: what the shop floor's machine will drill.
     let holes_label = "Calc Holes";
     let holes_width = button_width_at(ui, holes_label, 90.0) + 2.0 * INSET;
