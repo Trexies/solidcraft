@@ -190,7 +190,7 @@ pub fn load(app: &mut crate::SolveApp) -> std::collections::BTreeMap<String, Fit
 /// Write the record whole.
 pub fn save(app: &mut crate::SolveApp, fittings: &std::collections::BTreeMap<String, Fitting>) {
     let map: Map<String, Value> = fittings.iter().map(|(name, f)| (name.clone(), f.to_json())).collect();
-    crate::ledger_boards::set_ledger_entry(app, KEY, Value::Object(map));
+    let _ = crate::ledger_boards::set_ledger_entry(app, KEY, Value::Object(map));
 }
 
 /// Every body's box, by name.

@@ -53,7 +53,8 @@ pub fn claim(app: &mut SolveApp, code: &str, name: &str) {
     }
 }
 
-fn unclaim(uid: u64) {
+/// This tab holds no product any more: it was closed, or saved elsewhere. Ledger then frees the product for everyone.
+pub(crate) fn unclaim(uid: u64) {
     if let Ok(mut map) = claims().lock() {
         map.remove(&uid);
     }
@@ -333,6 +334,21 @@ mod tests {
     fn a_code_becomes_the_same_file_name_ledger_uses() {
         assert_eq!(stem_of("SOL-DKS-2448-3D (1)"), "SOL-DKS-2448-3D--1-");
         assert_eq!(stem_of("BASE_CAB-36"), "BASE_CAB-36");
+    }
+
+    /// Closing a product's tab frees it (SOL-FS-OCB-3030-30 stayed "in use by Erin" after she closed it, 2026-12-22):
+    /// one tab of several, and the last one, which a blank design replaces.
+    #[test]
+    fn closing_a_tab_lets_go_of_its_product() {
+        let mut h = crate::scenario::Harness::new();
+        claim(&mut h.app, "T-CLOSE-1", "One");
+        crate::documents::open_tab(&mut h.app, solidcraft_engine::Session::default()).unwrap();
+        claim(&mut h.app, "T-CLOSE-2", "Two");
+        crate::documents::close(&mut h.app, 1, true);
+        assert!(!is_claimed("T-CLOSE-2") && is_claimed("T-CLOSE-1"), "only the closed tab lets go");
+        crate::documents::close(&mut h.app, 0, true);
+        assert!(!is_claimed("T-CLOSE-1"), "the last tab too");
+        assert!(claim_of(h.app.session.uid).is_none(), "the blank design holds nothing");
     }
 
     #[test]

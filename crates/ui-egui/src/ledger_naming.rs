@@ -258,7 +258,9 @@ pub fn name_parts(app: &mut crate::SolveApp) -> (usize, usize) {
     }
     // The design's records of each board - its sheet limits and its turned grain - are kept by body name: they follow.
     if !renamed.is_empty() {
-        crate::ledger_boards::follow_renames(app, &renamed);
+        if let Err(error) = crate::ledger_boards::follow_renames(app, &renamed) {
+            app.set_status(format!("the boards were renamed, but their hardware and grain records did not follow: {error}"), true);
+        }
     }
     (named, unnamed)
 }

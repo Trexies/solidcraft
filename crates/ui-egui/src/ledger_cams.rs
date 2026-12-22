@@ -651,7 +651,7 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
         }
         crate::ledger_hand::save(app, &record);
         let thin = thin_lines(&panels, &run);
-        crate::ledger_boards::set_ledger_entry(app, "too_thin", json!(thin));
+        let _ = crate::ledger_boards::set_ledger_entry(app, "too_thin", json!(thin));
     }
     let _ = kept_stations;
     for (colour, bodies) in &coloured {
@@ -803,7 +803,7 @@ pub fn clear_holes(app: &mut crate::SolveApp) -> usize {
         if !names.is_empty() {
             let _ = app.session.execute("solid.remove", &json!({ "bodies": names }));
         }
-        crate::ledger_boards::set_ledger_entry(
+        let _ = crate::ledger_boards::set_ledger_entry(
             app,
             "bores",
             json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }),

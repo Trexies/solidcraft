@@ -699,8 +699,8 @@ fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
         // The connector as it comes: black plastic.
         let _ = app.session.execute("appearance.assign", &json!({ "bodies": black, "color": "#2E2E30" }));
     }
-    crate::ledger_boards::set_ledger_entry(app, KEY, json!(shelves.iter().collect::<Vec<_>>()));
-    crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, KEY, json!(shelves.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
     crate::ledger_cams::refile(app);
     // The shelves were picked for this; left selected, the next Calc Camlocks would narrow itself to them.
     app.session.selection.clear();
@@ -801,10 +801,10 @@ fn clear_inner(app: &mut crate::SolveApp) -> (String, bool) {
         }
     }
     set.retain(|n| !going.contains(n));
-    crate::ledger_boards::set_ledger_entry(app, KEY, json!(set.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, KEY, json!(set.iter().collect::<Vec<_>>()));
     let mut locked = locking(app);
     locked.retain(|n| set.contains(n));
-    crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
     crate::ledger_cams::refile(app);
     (
         format!(

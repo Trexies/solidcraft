@@ -316,12 +316,22 @@ pub struct HolesOutcome {
     pub too_thin: Vec<String>,
     /// Fittings moved or flipped somewhere their holes cannot go (off the joint, through an edge, into another hole).
     pub problems: Vec<String>,
+    /// Why the design refused the hole list: nothing was saved for the machine.
+    pub unsaved: Option<String>,
 }
 
 impl HolesOutcome {
+    /// Whether the message is one to act on: no hole list was saved.
+    pub fn is_warning(&self) -> bool {
+        self.unsaved.is_some() || !self.too_thin.is_empty() || !self.problems.is_empty()
+    }
+
     pub fn message(&self) -> String {
         if let Some(why) = &self.nothing {
             return why.clone();
+        }
+        if let Some(why) = &self.unsaved {
+            return format!("{} holes drawn, but the hole list could NOT be saved for the machine: {why}", self.drawn);
         }
         if !self.problems.is_empty() {
             let fittings: std::collections::BTreeSet<&str> =
@@ -444,7 +454,12 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
         None => json!({ "format": "ledger-bores/1", "units": "mm", "holes": record }),
         Some(why) => json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "blocked": why }),
     };
-    crate::ledger_boards::set_ledger_entry(app, "bores", entry);
+    if let Err(why) = crate::ledger_boards::set_ledger_entry(app, "bores", entry) {
+        // The design still holds the list from before: say in it that there is none, so a stale one is never sent.
+        let none = json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "blocked": format!("the hole list could not be saved: {why}") });
+        let _ = crate::ledger_boards::set_ledger_entry(app, "bores", none);
+        outcome.unsaved = Some(why);
+    }
     outcome
 }
 

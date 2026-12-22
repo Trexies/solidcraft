@@ -241,8 +241,8 @@ none, and is saved exactly as before:
   other than text (`"author": 42`) is kept, reads as absent, and never stops the design from
   opening. Typing over it in Design Properties replaces it.
 - **Other tools' keys are never exported**; Design Properties lists them read-only.
-- **Keep values small**: `document.metadata.set` refuses text over 4 KiB, an object over 64 KiB
-  or nested more than 32 levels deep, and more than 256 keys or 256 KiB in all. Binary data
+- **Keep values small**: `document.metadata.set` refuses text over 4 KiB, an object over 1 MiB
+  or nested more than 32 levels deep, and more than 256 keys or 4 MiB in all. Binary data
   belongs in a file next to the design.
 
 Design properties are first saved in format 21. Inserting or linking another design doesn't

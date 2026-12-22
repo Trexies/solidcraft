@@ -1082,7 +1082,17 @@ impl SolveApp {
         }
         let params = if matches!(id, "render.start" | "render.preflight") { render_workspace::light::filter_request(self, params)? } else { params };
         let selected_before = self.session.selection.clone();
-        let r = self.session.execute(id, &params).map_err(|e| e.to_string()).and_then(|reply| {
+        let mut left_behind = None;
+        let executed = match (id, params["body"].as_str(), params["name"].as_str().map(str::trim)) {
+            // A board renamed by hand takes its hardware, holes and grain along, in the same undo step.
+            ("body.rename", Some(old), Some(new)) if old != new => ledger_hand::as_one_step(self, "Rename Body", |app| {
+                let reply = app.session.execute(id, &params)?;
+                left_behind = ledger_boards::follow_renames(app, &[(old.to_owned(), new.to_owned())]).err();
+                Ok(reply)
+            }),
+            _ => self.session.execute(id, &params),
+        };
+        let r = executed.map_err(|e: solidcraft_engine::EngineError| e.to_string()).and_then(|reply| {
             render_workspace::apply_command(self, id, &reply)?;
             Ok(reply)
         });
@@ -1093,6 +1103,9 @@ impl SolveApp {
             self.status = None;
         }
         let done = self.command_completed(id, r);
+        if let Some(error) = left_behind {
+            self.set_status(format!("renamed, but the board's hardware records did not follow: {error}"), true);
+        }
         if self.session.revision != revision {
             timeline::stop_playback(self);
             // A board in the design is stock: its thickness and its sheet are not a person's to stretch. The guard measures
