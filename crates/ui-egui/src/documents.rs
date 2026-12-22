@@ -459,6 +459,10 @@ pub fn close(app: &mut SolveApp, i: usize, force: bool) {
         return;
     }
     app.docs.closing = None;
+    // A product's tab lets go of it, or Ledger shows it in use until the whole program is closed.
+    if let Some(uid) = session_of(app, i).map(|session| session.uid) {
+        crate::ledger_save::unclaim(uid);
+    }
     if n <= 1 {
         // The last design: a blank one takes its place.
         reset_chat(app);

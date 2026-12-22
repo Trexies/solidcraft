@@ -780,7 +780,11 @@ pub fn clear_holes(app: &mut crate::SolveApp) -> usize {
         if !names.is_empty() {
             let _ = app.session.execute("solid.remove", &json!({ "bodies": names }));
         }
-        let _ = crate::ledger_boards::set_ledger_entry(app, "bores", json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }));
+        let _ = crate::ledger_boards::set_ledger_entry(
+            app,
+            "bores",
+            json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }),
+        );
         refile(app);
         names.len()
     })
