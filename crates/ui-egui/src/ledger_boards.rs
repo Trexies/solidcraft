@@ -110,10 +110,7 @@ pub(crate) fn follow_renames(app: &mut SolveApp, renamed: &[(String, String)]) {
 }
 
 /// The records with every renamed body's entries under its new name; entries for bodies not renamed stay as they were.
-fn renamed_records(
-    mut meta: serde_json::Map<String, serde_json::Value>,
-    renamed: &[(String, String)],
-) -> serde_json::Map<String, serde_json::Value> {
+fn renamed_records(mut meta: serde_json::Map<String, serde_json::Value>, renamed: &[(String, String)]) -> serde_json::Map<String, serde_json::Value> {
     let new_of = |name: &str| renamed.iter().find(|(old, _)| old == name).map(|(_, new)| new.clone());
     if let Some(boards) = meta.get("boards").and_then(serde_json::Value::as_object).cloned() {
         let mut out = serde_json::Map::new();
@@ -129,11 +126,8 @@ fn renamed_records(
         meta.insert("boards".to_owned(), serde_json::Value::Object(out));
     }
     if let Some(list) = meta.get(GRAIN_KEY).and_then(serde_json::Value::as_array).cloned() {
-        let turned: std::collections::BTreeSet<String> = list
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(|name| new_of(name).unwrap_or_else(|| name.to_owned()))
-            .collect();
+        let turned: std::collections::BTreeSet<String> =
+            list.iter().filter_map(serde_json::Value::as_str).map(|name| new_of(name).unwrap_or_else(|| name.to_owned())).collect();
         meta.insert(GRAIN_KEY.to_owned(), json!(turned.into_iter().collect::<Vec<_>>()));
     }
     // The hole list names each hole's board: a renamed board keeps its holes.
@@ -343,13 +337,7 @@ pub fn cam_centre() -> Option<f64> {
 }
 
 pub fn cam_centre_from(hardware: &[Hardware]) -> Option<f64> {
-    hardware
-        .iter()
-        .find(|row| row.kind == "cam")?
-        .params
-        .get("cam_centre_mm")
-        .and_then(serde_json::Value::as_f64)
-        .filter(|v| *v > 0.0 && *v < 100.0)
+    hardware.iter().find(|row| row.kind == "cam")?.params.get("cam_centre_mm").and_then(serde_json::Value::as_f64).filter(|v| *v > 0.0 && *v < 100.0)
 }
 
 pub fn pin_settings() -> crate::ledger_pins::PinSettings {
@@ -803,8 +791,7 @@ fn is_grain(name: &str) -> bool {
 
 /// Take the first version's strip bodies out of a design that still carries them.
 fn clear_grain(app: &mut SolveApp) {
-    let names: Vec<String> =
-        app.session.world_state().bodies.iter().map(|body| body.name.clone()).filter(|name| is_grain(name)).collect();
+    let names: Vec<String> = app.session.world_state().bodies.iter().map(|body| body.name.clone()).filter(|name| is_grain(name)).collect();
     if !names.is_empty() {
         let _ = app.run("solid.remove", json!({ "bodies": names }));
     }
@@ -896,8 +883,7 @@ struct GrainCache {
     blockers: Vec<(String, [f64; 3], [f64; 3])>,
 }
 
-static GRAIN_CACHE: std::sync::Mutex<GrainCache> =
-    std::sync::Mutex::new(GrainCache { key: None, boards: Vec::new(), blockers: Vec::new() });
+static GRAIN_CACHE: std::sync::Mutex<GrainCache> = std::sync::Mutex::new(GrainCache { key: None, boards: Vec::new(), blockers: Vec::new() });
 
 fn design_key(app: &SolveApp) -> (u64, u64, usize) {
     (app.session.uid, app.session.revision, std::sync::Arc::as_ptr(&app.session.doc) as *const () as usize)
@@ -927,8 +913,7 @@ fn refresh_grain(app: &mut SolveApp) {
 
 /// The boards a selection points at: a picked body, or the body a picked face, edge or corner is on.
 fn selected_boards(app: &SolveApp) -> Vec<String> {
-    let boards: Vec<String> =
-        GRAIN_CACHE.lock().map(|cache| cache.boards.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+    let boards: Vec<String> = GRAIN_CACHE.lock().map(|cache| cache.boards.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
     for sel in &app.session.selection {
         let name = match sel {
@@ -1313,8 +1298,6 @@ fn set_subtab(ctx: &egui::Context, sub: Subtab) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::new("ledger_sub"), u8::from(sub == Subtab::Hardware)));
 }
 
-
-
 /// The shop's boards as the menu draws them: what nobody filed first, then one group per folder, in the order Ledger
 /// published them. Inside a group, one entry per material; inside a material, its sizes with the longest side first.
 #[allow(clippy::type_complexity)]
@@ -1391,18 +1374,8 @@ fn button_width_at(ui: &egui::Ui, label: &str, ceiling: f32) -> f32 {
 
 /// The words of a label, broken so each line fits `max_width`. A single word longer than the button is left whole rather than
 /// cut - it is better to see it than to read an ellipsis.
-fn break_label(
-    painter: &egui::Painter,
-    label: &str,
-    font: &egui::FontId,
-    max_width: f32,
-) -> Vec<String> {
-    let width = |text: &str| {
-        painter
-            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE)
-            .size()
-            .x
-    };
+fn break_label(painter: &egui::Painter, label: &str, font: &egui::FontId, max_width: f32) -> Vec<String> {
+    let width = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
     if width(label) <= max_width {
         return vec![label.to_owned()];
     }
@@ -1410,11 +1383,7 @@ fn break_label(
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
     for word in words {
-        let candidate = if current.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{current} {word}")
-        };
+        let candidate = if current.is_empty() { word.to_owned() } else { format!("{current} {word}") };
         if width(&candidate) <= max_width || current.is_empty() {
             current = candidate;
         } else {
@@ -1436,15 +1405,7 @@ fn ribbon_button(ui: &egui::Ui, id: &str, rect: Rect, label: &str, menu: bool, o
 /// One button with an icon over its label, which is how every large button in the ribbon is drawn: the picture at the top, the
 /// word along the bottom. `None` keeps the label centred, for the short stacked buttons.
 #[allow(clippy::too_many_arguments)]
-fn ribbon_button_icon(
-    ui: &egui::Ui,
-    id: &str,
-    rect: Rect,
-    label: &str,
-    menu: bool,
-    on: bool,
-    icon: Option<&str>,
-) -> egui::Response {
+fn ribbon_button_icon(ui: &egui::Ui, id: &str, rect: Rect, label: &str, menu: bool, on: bool, icon: Option<&str>) -> egui::Response {
     let t = Tokens::get();
     let response = ui.interact(rect, ui.id().with(("ledger_button", id)), Sense::click());
     // A pressed button reads in the tab's accent, the way the ribbon's own pressed buttons do - `selected_ink` is for a
@@ -1473,11 +1434,7 @@ fn ribbon_button_icon(
     };
     for line in &lines {
         let galley = ui.painter().layout_no_wrap(line.clone(), font.clone(), ink);
-        ui.painter().galley(
-            pos2(rect.center().x - galley.size().x / 2.0, line_y),
-            galley,
-            ink,
-        );
+        ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, line_y), galley, ink);
         line_y += line_height;
     }
     let label_line_y = rect.bottom() - BUTTON_LABEL_BOTTOM - line_height;
@@ -1487,10 +1444,7 @@ fn ribbon_button_icon(
         crate::icons::paint_icon(ui.painter(), icon_rect, icon, if on { 1.0 } else { 0.9 });
     }
     if menu {
-        let arrow = Rect::from_center_size(
-            pos2(rect.right() - 7.0, label_line_y + line_height / 2.0),
-            vec2(10.0, 10.0),
-        );
+        let arrow = Rect::from_center_size(pos2(rect.right() - 7.0, label_line_y + line_height / 2.0), vec2(10.0, 10.0));
         crate::ui_kit::dropdown_indicator(ui.painter(), arrow, t.text_dim);
     }
     if response.hovered() {
@@ -1506,9 +1460,7 @@ fn group_caption(ui: &egui::Ui, area: Rect, left: f32, width: f32, caption: &str
         pos2(left + INSET, area.top() + area.height() - SECTION_HEIGHT - (INSET - 1.0)),
         vec2((width - 2.0 * INSET).max(0.0), SECTION_HEIGHT),
     );
-    let galley = ui
-        .painter()
-        .layout_no_wrap(caption.to_owned(), egui::FontId::proportional(t.font_caption), t.text_dim);
+    let galley = ui.painter().layout_no_wrap(caption.to_owned(), egui::FontId::proportional(t.font_caption), t.text_dim);
     let at = pos2(row.center().x - galley.size().x / 2.0, row.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, t.text_dim);
 }
@@ -1517,10 +1469,8 @@ fn group_caption(ui: &egui::Ui, area: Rect, left: f32, width: f32, caption: &str
 /// their own edge put two lines a pixel apart, which read as a doubled divider.
 fn group_rule(ui: &egui::Ui, area: Rect, x: f32) {
     let t = Tokens::get();
-    ui.painter().line_segment(
-        [pos2(x - PANEL_GAP * 0.5, area.top() + 2.0), pos2(x - PANEL_GAP * 0.5, area.bottom() - 1.0)],
-        t.tertiary_border(t.border),
-    );
+    ui.painter()
+        .line_segment([pos2(x - PANEL_GAP * 0.5, area.top() + 2.0), pos2(x - PANEL_GAP * 0.5, area.bottom() - 1.0)], t.tertiary_border(t.border));
 }
 
 /// The `Board ▾` button and its menu: folders, then materials, then sizes. Picking a size answers the board to add as a whole
@@ -1551,18 +1501,16 @@ fn board_dropdown(ui: &mut egui::Ui, rect: Rect, groups: &[(Option<String>, Vec<
             });
         }
     };
-    egui::Popup::menu(&response)
-        .frame(crate::ui_kit::Container::menu_frame())
-        .show(|ui| {
-            for (folder, materials) in groups {
-                match folder {
-                    None => list(ui, materials, &mut add, &mut cut),
-                    Some(name) => {
-                        crate::ui_kit::Menu::button(ui, name, |ui| list(ui, materials, &mut add, &mut cut));
-                    }
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        for (folder, materials) in groups {
+            match folder {
+                None => list(ui, materials, &mut add, &mut cut),
+                Some(name) => {
+                    crate::ui_kit::Menu::button(ui, name, |ui| list(ui, materials, &mut add, &mut cut));
                 }
             }
-        });
+        }
+    });
     (add, cut)
 }
 
@@ -1585,37 +1533,35 @@ fn grain_menu(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
     let mut show: Option<bool> = None;
     let mut turn = false;
     let mut reset = false;
-    egui::Popup::menu(&response)
-        .frame(crate::ui_kit::Container::menu_frame())
-        .show(|ui| {
-            let row = ui.selectable_label(on, "Show grain direction");
-            crate::scenario::publish_handle("ledger:grain_show", row.rect.center());
-            if row.clicked() {
-                show = Some(!on);
-                egui::Popup::close_all(ui.ctx());
-            }
-            ui.separator();
-            let label = match chosen.len() {
-                0 => "Turn grain on selected boards".to_owned(),
-                1 => format!("Turn grain on {}", chosen[0]),
-                n => format!("Turn grain on {n} selected boards"),
-            };
-            let row = ui
-                .add_enabled(!chosen.is_empty(), egui::Button::new(label).frame(false))
-                .on_disabled_hover_text("Select a board first - click it, or Ctrl+click several - then turn its grain.");
-            crate::scenario::publish_handle("ledger:grain_flip", row.rect.center());
-            if row.clicked() {
-                turn = true;
-                egui::Popup::close_all(ui.ctx());
-            }
-            let row = ui
-                .add_enabled(any_turned, egui::Button::new("All boards along their length").frame(false))
-                .on_hover_text("Put every turned board back to grain along its long side");
-            if row.clicked() {
-                reset = true;
-                egui::Popup::close_all(ui.ctx());
-            }
-        });
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        let row = ui.selectable_label(on, "Show grain direction");
+        crate::scenario::publish_handle("ledger:grain_show", row.rect.center());
+        if row.clicked() {
+            show = Some(!on);
+            egui::Popup::close_all(ui.ctx());
+        }
+        ui.separator();
+        let label = match chosen.len() {
+            0 => "Turn grain on selected boards".to_owned(),
+            1 => format!("Turn grain on {}", chosen[0]),
+            n => format!("Turn grain on {n} selected boards"),
+        };
+        let row = ui
+            .add_enabled(!chosen.is_empty(), egui::Button::new(label).frame(false))
+            .on_disabled_hover_text("Select a board first - click it, or Ctrl+click several - then turn its grain.");
+        crate::scenario::publish_handle("ledger:grain_flip", row.rect.center());
+        if row.clicked() {
+            turn = true;
+            egui::Popup::close_all(ui.ctx());
+        }
+        let row = ui
+            .add_enabled(any_turned, egui::Button::new("All boards along their length").frame(false))
+            .on_hover_text("Put every turned board back to grain along its long side");
+        if row.clicked() {
+            reset = true;
+            egui::Popup::close_all(ui.ctx());
+        }
+    });
     if let Some(wanted) = show {
         GRAIN_ON.store(wanted, std::sync::atomic::Ordering::Relaxed);
         if wanted {
@@ -1659,33 +1605,31 @@ fn skin_dropdown(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, groups: &[(O
 
     let list = |ui: &mut egui::Ui, materials: &[(String, Vec<Board>)], skin: &mut Option<Board>| {
         for (name, sizes) in materials {
-            if let Some(board) = sizes.first()
-                && ui.selectable_label(false, name).clicked()
-            {
-                *skin = Some(board.clone());
-                egui::Popup::close_all(ui.ctx());
+            if let Some(board) = sizes.first() {
+                let item = ui.selectable_label(false, name);
+                // For the control channel's tests: each material, by name.
+                crate::scenario::publish_handle(&format!("ledger:skin:{name}"), item.rect.center());
+                if item.clicked() {
+                    *skin = Some(board.clone());
+                    egui::Popup::close_all(ui.ctx());
+                }
             }
         }
     };
-    egui::Popup::menu(&response)
-        .frame(crate::ui_kit::Container::menu_frame())
-        .show(|ui| {
-            if selected.is_empty() {
-                ui.label(
-                    egui::RichText::new("select bodies in the model first")
-                        .size(Tokens::get().font_small)
-                        .color(Tokens::get().text_dim),
-                );
-            }
-            for (folder, materials) in groups {
-                match folder {
-                    None => list(ui, materials, &mut skin),
-                    Some(name) => {
-                        crate::ui_kit::Menu::button(ui, name, |ui| list(ui, materials, &mut skin));
-                    }
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        if selected.is_empty() {
+            ui.label(egui::RichText::new("select bodies in the model first").size(Tokens::get().font_small).color(Tokens::get().text_dim));
+        }
+        for (folder, materials) in groups {
+            match folder {
+                None => list(ui, materials, &mut skin),
+                Some(name) => {
+                    let folder = crate::ui_kit::Menu::button(ui, name, |ui| list(ui, materials, &mut skin));
+                    crate::scenario::publish_handle(&format!("ledger:skin_folder:{name}"), folder.response.rect.center());
                 }
             }
-        });
+        }
+    });
     if let Some(board) = skin {
         // A picked face or edge means its body: that is what a person clicking a board's side meant.
         let chosen = crate::ledger_resize::selected(app);
@@ -1720,9 +1664,9 @@ fn skin_or_resize(app: &mut SolveApp, board: &Board, chosen: Vec<String>) {
     let markers = crate::ledger_cams::has_markers(app);
     // The resized design, run through the hole engine before anything moves: what the joints will get, and which get none.
     let after = match &plan {
-        Ok(_) => crate::ledger_resize::after_all(&boxes, &off, board.thickness)
-            .map(|after| crate::ledger_cams::dry_run(app, &after))
-            .unwrap_or_default(),
+        Ok(_) => {
+            crate::ledger_resize::after_all(&boxes, &off, board.thickness).map(|after| crate::ledger_cams::dry_run(app, &after)).unwrap_or_default()
+        }
         Err(_) => (0, 0, Vec::new()),
     };
     // What will move is selected while the preview is up, so the model shows it as well as the list does.
@@ -1791,18 +1735,19 @@ fn resize_window(app: &mut SolveApp, ctx: &egui::Context) {
                 }
                 if pending.markers.0 || pending.markers.1 {
                     ui.add_space(6.0);
-                    let what = if pending.markers.1 { "cams, dowels and holes" } else { "cams and dowels" };
-                    ui.checkbox(
-                        &mut pending.recalc,
-                        format!("Recalculate {what} afterwards ({cams} cams, {dowels} dowels)"),
+                    // Owner, 2026-12-22: the hardware placed (and moved by hand) stays; it moves with its boards.
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "The cams, dowels and pins already placed stay as they are and move with their boards. \
+                                 Anything that no longer fits is listed afterwards.",
+                            )
+                            .small()
+                            .color(t.text_dim),
+                        )
+                        .wrap(),
                     );
-                    if !pending.recalc {
-                        ui.label(
-                            egui::RichText::new("The ones in the design now will be in the wrong places.")
-                                .small()
-                                .color(egui::Color32::from_rgb(0xE8, 0xA3, 0x3D)),
-                        );
-                    }
+                    let _ = (cams, dowels, pending.recalc);
                 }
             }
             Err(why) => {
@@ -1822,6 +1767,7 @@ fn resize_window(app: &mut SolveApp, ctx: &egui::Context) {
     match answer {
         Some(true) => {
             let Ok(plan) = &pending.plan else { return };
+            let before = crate::ledger_hand::boxes(app);
             match crate::ledger_resize::apply(app, plan) {
                 Ok(()) => {
                     for body in &pending.bodies {
@@ -1829,23 +1775,32 @@ fn resize_window(app: &mut SolveApp, ctx: &egui::Context) {
                     }
                     skin_bodies(app, &pending.board, &pending.bodies);
                     let moved = plan.steps.len().saturating_sub(pending.bodies.len());
-                    // The joints moved with the boards: their fittings and holes are drawn again where they now are.
-                    if pending.recalc && (pending.markers.0 || pending.markers.1) {
-                        let cams = crate::ledger_cams::calc(app);
-                        let message = if pending.markers.1 {
-                            crate::ledger_cams::holes(app).message()
+                    // The hardware already placed - by the rule or moved by hand - goes with its boards; nothing is
+                    // placed again (owner, 2026-12-22: recalculating here undid hand moves and doubled hardware).
+                    if pending.markers.0 || pending.markers.1 {
+                        let (carried, problems) = crate::ledger_hand::follow_boards(app, &before);
+                        if pending.markers.1 {
+                            // The holes drawn are redrawn from the fittings where they now stand (no fitting is added).
+                            let _ = crate::ledger_cams::holes(app);
+                        }
+                        let tail = if problems.is_empty() {
+                            format!("{carried} fittings moved with their boards; all still fit")
                         } else {
-                            cams.message()
+                            format!(
+                                "{carried} fittings moved with their boards; {} no longer fit - move them by hand: {}",
+                                problems.len(),
+                                problems.join("; ")
+                            )
                         };
-                        let warn = cams.is_warning();
                         app.set_status(
                             format!(
-                                "{} resized to {}; {moved} {} adjusted. {message}",
+                                "{} resized to {} and skinned {}; {moved} {} adjusted. {tail}",
                                 pending.bodies.join(", "),
                                 sheet_class_label(pending.board.thickness),
+                                pending.board.material,
                                 if moved == 1 { "board" } else { "boards" }
                             ),
-                            warn,
+                            !problems.is_empty(),
                         );
                         return;
                     }
@@ -2005,18 +1960,9 @@ pub fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
     group_rule(ui, area, x);
 
     // Last - the item itself.
-    let actions = [
-        ("Merge edgebanding", "bands"),
-        ("Name parts", "name"),
-        ("Picture", "picture"),
-        ("Reload", "reload"),
-    ];
-    let widths = [
-        button_width_at(ui, "Merge edgebanding", 118.0),
-        button_width(ui, "Name parts"),
-        button_width(ui, "Picture"),
-        button_width(ui, "Reload"),
-    ];
+    let actions = [("Merge edgebanding", "bands"), ("Name parts", "name"), ("Picture", "picture"), ("Reload", "reload")];
+    let widths =
+        [button_width_at(ui, "Merge edgebanding", 118.0), button_width(ui, "Name parts"), button_width(ui, "Picture"), button_width(ui, "Reload")];
     let width = widths.iter().sum::<f32>() + BUTTON_GAP + 2.0 * INSET;
     let mut bx = x + INSET;
     for ((label, id), button) in actions.iter().zip(widths) {
@@ -2034,11 +1980,7 @@ pub fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
                     let report = crate::ledger_edgeband::merge(app);
                     let mut parts: Vec<String> = Vec::new();
                     if report.joined > 0 {
-                        parts.push(format!(
-                            "{} edgebanding {} merged",
-                            report.joined,
-                            if report.joined == 1 { "shell" } else { "shells" }
-                        ));
+                        parts.push(format!("{} edgebanding {} merged", report.joined, if report.joined == 1 { "shell" } else { "shells" }));
                     }
                     if report.edges_dissolved > 0 {
                         parts.push(format!(
@@ -2059,14 +2001,7 @@ pub fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
                     if report.left > 0 {
                         parts.push(format!("{} left alone", report.left));
                     }
-                    app.set_status(
-                        if parts.is_empty() {
-                            "no edgebanding to merge".to_owned()
-                        } else {
-                            parts.join(", ")
-                        },
-                        false,
-                    );
+                    app.set_status(if parts.is_empty() { "no edgebanding to merge".to_owned() } else { parts.join(", ") }, false);
                 }
                 "name" => {
                     let (named, unnamed) = crate::ledger_naming::name_parts(app);
@@ -2203,7 +2138,9 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
     let unpin_width = button_width_at(ui, unpin_label, 84.0) + 2.0 * INSET;
     let unpin_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(unpin_width - 2.0 * INSET, BUTTON_HEIGHT));
     if ribbon_button_icon(ui, "clear_pins", unpin_rect, unpin_label, false, false, Some("delete"))
-        .on_hover_text("Take the selected shelves (or every shelf) off pins: the pins and their holes go, and the shelf is put back against its sides.")
+        .on_hover_text(
+            "Take the selected shelves (or every shelf) off pins: the pins and their holes go, and the shelf is put back against its sides.",
+        )
         .clicked()
     {
         let (line, warn) = crate::ledger_pins::clear(app);
@@ -2226,8 +2163,7 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
     let flip_width = button_width_at(ui, flip_label, 84.0) + 2.0 * INSET;
     let flip_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(flip_width - 2.0 * INSET, BUTTON_HEIGHT));
     if ribbon_button_icon(ui, "flip_cam", flip_rect, flip_label, false, false, Some("mirror")).clicked() {
-        let chosen: Vec<String> =
-            crate::ledger_resize::selected(app).into_iter().filter(|name| name.starts_with("cam ")).collect();
+        let chosen: Vec<String> = crate::ledger_resize::selected(app).into_iter().filter(|name| name.starts_with("cam ")).collect();
         if chosen.is_empty() {
             app.set_status("flip cam: select the cams to flip in the model first", true);
         } else {
@@ -2235,7 +2171,11 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
             let mut line = if flipped.done.is_empty() {
                 "nothing flipped".to_owned()
             } else {
-                format!("flipped {} to the other face of {} board - press Calc Holes to drill for it", flipped.done.join(", "), if flipped.done.len() == 1 { "its" } else { "their" })
+                format!(
+                    "flipped {} to the other face of {} board - press Calc Holes to drill for it",
+                    flipped.done.join(", "),
+                    if flipped.done.len() == 1 { "its" } else { "their" }
+                )
             };
             if !flipped.visible.is_empty() {
                 line.push_str(&format!("; check: {} now open on a face the finished piece shows", flipped.visible.join(", ")));
@@ -2288,41 +2228,39 @@ fn add_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
     let response = ribbon_button_icon(ui, "add_hardware", rect, "Add", true, open, Some("plus"));
     let mut chosen = None;
     let mut chosen_designed = None;
-    egui::Popup::menu(&response)
-        .frame(crate::ui_kit::Container::menu_frame())
-        .show(|ui| {
+    egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
+        ui.label(
+            egui::RichText::new("select the two boards it joins (a foot screw: the board above the foot; a handle: the board it goes on)")
+                .size(Tokens::get().font_small)
+                .color(Tokens::get().text_dim),
+        );
+        for what in crate::ledger_insert::Add::ALL {
+            let item = ui.selectable_label(false, what.label());
+            crate::scenario::publish_handle(&format!("ledger:add:{}", what.label().to_lowercase()), item.rect.center());
+            if item.clicked() {
+                chosen = Some(what);
+                egui::Popup::close_all(ui.ctx());
+            }
+        }
+        // Hardware the shop designed in Ledger's Hardware tab: its newest version, set on the selected board.
+        let designed = crate::ledger_designed::list();
+        if !designed.is_empty() {
+            ui.separator();
             ui.label(
-                egui::RichText::new("select the two boards it joins (a foot screw: the board above the foot; a handle: the board it goes on)")
+                egui::RichText::new("designed hardware (newest version) - goes on top of the selected board")
                     .size(Tokens::get().font_small)
                     .color(Tokens::get().text_dim),
             );
-            for what in crate::ledger_insert::Add::ALL {
-                let item = ui.selectable_label(false, what.label());
-                crate::scenario::publish_handle(&format!("ledger:add:{}", what.label().to_lowercase()), item.rect.center());
+            for piece in designed {
+                let item = ui.selectable_label(false, format!("{} (v{})", piece.name, piece.version));
+                crate::scenario::publish_handle(&format!("ledger:add:hw:{}", piece.id), item.rect.center());
                 if item.clicked() {
-                    chosen = Some(what);
+                    chosen_designed = Some(piece);
                     egui::Popup::close_all(ui.ctx());
                 }
             }
-            // Hardware the shop designed in Ledger's Hardware tab: its newest version, set on the selected board.
-            let designed = crate::ledger_designed::list();
-            if !designed.is_empty() {
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("designed hardware (newest version) - goes on top of the selected board")
-                        .size(Tokens::get().font_small)
-                        .color(Tokens::get().text_dim),
-                );
-                for piece in designed {
-                    let item = ui.selectable_label(false, format!("{} (v{})", piece.name, piece.version));
-                    crate::scenario::publish_handle(&format!("ledger:add:hw:{}", piece.id), item.rect.center());
-                    if item.clicked() {
-                        chosen_designed = Some(piece);
-                        egui::Popup::close_all(ui.ctx());
-                    }
-                }
-            }
-        });
+        }
+    });
     if let Some(piece) = chosen_designed {
         match crate::ledger_designed::insert(app, &piece) {
             Ok(line) => app.set_status(line, false),
@@ -2345,11 +2283,7 @@ fn pins_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str) {
         .on_hover_text("Put the selected shelves on adjustable pins or locking connectors: the clearance off each end, two at each end, and a column of holes up each side. With nothing selected, redo the shelves already on them.");
     let mut chosen = None;
     egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
-        ui.label(
-            egui::RichText::new("select the shelves first")
-                .size(Tokens::get().font_small)
-                .color(Tokens::get().text_dim),
-        );
+        ui.label(egui::RichText::new("select the shelves first").size(Tokens::get().font_small).color(Tokens::get().text_dim));
         for (kind, word) in [(crate::ledger_pins::Kind::Adjustable, "Adjustable"), (crate::ledger_pins::Kind::Locking, "Locking")] {
             let item = ui.selectable_label(false, word);
             crate::scenario::publish_handle(&format!("ledger:calc_pins:{}", word.to_lowercase()), item.rect.center());
@@ -2470,7 +2404,6 @@ fn ensure_material(app: &mut SolveApp, name: &str, density: f64, colour: &str) -
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2525,8 +2458,11 @@ mod tests {
         // A rename carries the turn and the sheet limits with it, and two bodies trading names trade their records too.
         let records = serde_json::json!({"boards": {"Part (10)": {"material": "Asian Night"}, "side": {"material": "Classic White"}},
             "grain_across": ["Part (9)", "side"]});
-        let renamed = vec![("Part (10)".to_owned(), "side".to_owned()), ("side".to_owned(), "side (2)".to_owned()),
-            ("Part (9)".to_owned(), "panel - front".to_owned())];
+        let renamed = vec![
+            ("Part (10)".to_owned(), "side".to_owned()),
+            ("side".to_owned(), "side (2)".to_owned()),
+            ("Part (9)".to_owned(), "panel - front".to_owned()),
+        ];
         let moved = renamed_records(records.as_object().cloned().unwrap(), &renamed);
         assert_eq!(moved["boards"]["side"]["material"], "Asian Night");
         assert_eq!(moved["boards"]["side (2)"]["material"], "Classic White");

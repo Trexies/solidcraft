@@ -209,10 +209,7 @@ fn foot_screws(bodies: &[Box3], panels: &[Panel]) -> Vec<crate::ledger_fittings:
     const DIA: f64 = 8.0;
     const DEPTH: f64 = 25.0;
     let mut out = Vec::new();
-    for foot in bodies
-        .iter()
-        .filter(|b| stays_solid(&b.name) && !is_marker_name(&b.name) && !crate::ledger_designed::is_hardware_body(&b.name))
-    {
+    for foot in bodies.iter().filter(|b| stays_solid(&b.name) && !is_marker_name(&b.name) && !crate::ledger_designed::is_hardware_body(&b.name)) {
         let cx = (foot.lo[0] + foot.hi[0]) / 2.0;
         let cy = (foot.lo[1] + foot.hi[1]) / 2.0;
         let top = foot.hi[2];
@@ -222,10 +219,7 @@ fn foot_screws(bodies: &[Box3], panels: &[Panel]) -> Vec<crate::ledger_fittings:
         let above = bodies
             .iter()
             .filter(|b| !stays_solid(&b.name) && !b.is_marker())
-            .filter(|b| {
-                b.lo[0] <= cx && cx <= b.hi[0] && b.lo[1] <= cy && cy <= b.hi[1] && b.hi[2] > top
-                    && (b.lo[2] - top).abs() < 6.0
-            })
+            .filter(|b| b.lo[0] <= cx && cx <= b.hi[0] && b.lo[1] <= cy && cy <= b.hi[1] && b.hi[2] > top && (b.lo[2] - top).abs() < 6.0)
             .min_by(|a, b| (a.lo[2] - top).abs().total_cmp(&(b.lo[2] - top).abs()));
         let Some(board) = above else { continue };
         let Some(panel) = panels.iter().find(|panel| panel.name == board.name) else { continue };
@@ -263,15 +257,7 @@ pub(crate) fn bore_at(
     };
     // The vendor's conventions (`Hole::at`): y mirrored for a back-face hole, z measured from the near face.
     let y = if face == ledger_holes::Face::Back { -local[1] } else { local[1] };
-    let hole = Hole {
-        part_id: panel.id,
-        station,
-        kind,
-        face,
-        at: [local[0], y, local[2] + panel.thickness / 2.0],
-        dia,
-        depth,
-    };
+    let hole = Hole { part_id: panel.id, station, kind, face, at: [local[0], y, local[2] + panel.thickness / 2.0], dia, depth };
     crate::ledger_fittings::bore(panel, &hole)
 }
 
@@ -377,10 +363,7 @@ pub struct Outcome {
 /// The joints a run refused for a board too thin for hardware, in words.
 fn thin_lines(panels: &[Panel], run: &Plan) -> Vec<String> {
     let name = |id: u32| panels.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| format!("part {id}"));
-    run.too_thin
-        .iter()
-        .map(|(source, mate, thick)| format!("{} → {} ({:.1} mm board)", name(*source), name(*mate), thick))
-        .collect()
+    run.too_thin.iter().map(|(source, mate, thick)| format!("{} → {} ({:.1} mm board)", name(*source), name(*mate), thick)).collect()
 }
 
 /// The warning for joints that got no hardware, or nothing when every joint got its fittings.
@@ -474,18 +457,17 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
     // What an earlier click drew is cleared first: a second press redraws the marks, it never adds a second set on top
     // of the first (88 marks had piled up in the 48x72 that way, and every one of them was still listed in the tree).
     // Hand-changed fittings the operator chose to keep stay.
-    let earlier: Vec<String> =
-        bodies
-            .iter()
-            .filter(|body| {
-                body.is_marker()
+    let earlier: Vec<String> = bodies
+        .iter()
+        .filter(|body| {
+            body.is_marker()
                     && !kept.contains_key(&body.name)
                     && !crate::ledger_handle::is_handle_name(&body.name)
                     // Shelf pins are Calc Pins' (owner, 2026-12-21: cams and pins are separate buttons).
                     && !crate::ledger_pins::is_pin_record(&body.name)
-            })
-            .map(|body| body.name.clone())
-            .collect();
+        })
+        .map(|body| body.name.clone())
+        .collect();
     if !earlier.is_empty() {
         let _ = app.session.execute("solid.remove", &json!({ "bodies": earlier }));
     }
@@ -629,12 +611,7 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
             let refs: Vec<&crate::ledger_fittings::Bore> = group.iter().collect();
             let frames = group
                 .iter()
-                .map(|b| {
-                    panels
-                        .iter()
-                        .find(|p| p.name == b.board)
-                        .map_or(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), |p| (p.frame.x, p.frame.y))
-                })
+                .map(|b| panels.iter().find(|p| p.name == b.board).map_or(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), |p| (p.frame.x, p.frame.y)))
                 .collect();
             record.insert(
                 name.clone(),
@@ -658,6 +635,8 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
         let _ = app.session.execute("appearance.assign", &json!({ "bodies": bodies, "color": colour }));
     }
     let _ = filed;
+    // A shelf on pins never keeps a cam or dowel, even one kept by hand (owner, 2026-12-22).
+    crate::ledger_pins::purge_shelf_hardware(app);
     refile(app);
     let count = |fastener: Fastener| stations.iter().filter(|station| station.fastener == fastener).count();
     Outcome {
@@ -689,12 +668,7 @@ fn station_keys(
     let mut parts: Vec<(String, f64)> = Vec::new();
     for (index, station) in stations.iter().enumerate() {
         let group = &placed[index];
-        let source = group
-            .iter()
-            .find(|b| b.face == ledger_holes::Face::Edge)
-            .or_else(|| group.first())
-            .map(|b| b.board.clone())
-            .unwrap_or_default();
+        let source = group.iter().find(|b| b.face == ledger_holes::Face::Edge).or_else(|| group.first()).map(|b| b.board.clone()).unwrap_or_default();
         let mate = group.iter().map(|b| b.board.clone()).find(|b| *b != source).unwrap_or_default();
         let word = family_of(station.fastener, &bores[index]).1;
         let refs: Vec<&crate::ledger_fittings::Bore> = group.iter().collect();
@@ -726,7 +700,8 @@ pub fn has_markers(app: &mut crate::SolveApp) -> (bool, bool) {
         return (false, false);
     };
     let names: Vec<String> = boxes(&measured).into_iter().map(|b| b.name).collect();
-    let fittings = names.iter().any(|n| n.starts_with("cam ") || n.starts_with("dowel ") || n.starts_with(WOODEN.word_prefix()) || n.starts_with("pin "));
+    let fittings =
+        names.iter().any(|n| n.starts_with("cam ") || n.starts_with("dowel ") || n.starts_with(WOODEN.word_prefix()) || n.starts_with("pin "));
     let holes = names.iter().any(|n| n.starts_with(crate::ledger_fittings::HOLE_MARKER));
     (fittings, holes)
 }
@@ -790,24 +765,22 @@ fn engine_on(app: &crate::SolveApp, bodies: Vec<Box3>) -> Result<(Vec<Panel>, Pl
 
 /// Calc Holes: draw every bore the engine drills as a marker, replacing an earlier press's, and keep the list.
 pub fn holes(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcome {
-    crate::ledger_hand::as_one_step(app, "Calc Holes", holes_inner)
+    crate::ledger_hand::as_one_step(app, "Calc Holes", |app| {
+        // A shelf on pins is never drilled for a cam or dowel (owner, 2026-12-22).
+        crate::ledger_pins::purge_shelf_hardware(app);
+        holes_inner(app)
+    })
 }
 
 /// Take the hole markers and the machine list out, leaving the hardware. One undo step.
 pub fn clear_holes(app: &mut crate::SolveApp) -> usize {
     crate::ledger_hand::as_one_step(app, "Clear holes", |app| {
-        let names: Vec<String> = crate::ledger_hand::boxes(app)
-            .into_keys()
-            .filter(|name| name.starts_with(crate::ledger_fittings::HOLE_MARKER))
-            .collect();
+        let names: Vec<String> =
+            crate::ledger_hand::boxes(app).into_keys().filter(|name| name.starts_with(crate::ledger_fittings::HOLE_MARKER)).collect();
         if !names.is_empty() {
             let _ = app.session.execute("solid.remove", &json!({ "bodies": names }));
         }
-        crate::ledger_boards::set_ledger_entry(
-            app,
-            "bores",
-            json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }),
-        );
+        crate::ledger_boards::set_ledger_entry(app, "bores", json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }));
         refile(app);
         names.len()
     })
@@ -853,8 +826,7 @@ fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate:
             let panels_here = panels_now(&bodies);
             let (mut found, mut wrong) = crate::ledger_handle::bolts(&bodies, &panels_here);
             // Hardware designed in SolidCraft: each placed piece's cutters, in the version that piece was given.
-            let (cuts, wrong_cuts) =
-                crate::ledger_designed::holes(&placed, &crate::ledger_designed::list(), &bodies, &panels_here);
+            let (cuts, wrong_cuts) = crate::ledger_designed::holes(&placed, &crate::ledger_designed::list(), &bodies, &panels_here);
             found.extend(cuts);
             wrong.extend(wrong_cuts);
             (found, wrong)
@@ -898,11 +870,8 @@ fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate:
 fn holes_inner(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcome {
     let uncut = crate::ledger_fittings::clear_bores(app);
     if let Ok(measured) = app.session.execute("inspect.measure", &json!({})) {
-        let earlier: Vec<String> = boxes(&measured)
-            .into_iter()
-            .map(|body| body.name)
-            .filter(|name| name.starts_with(crate::ledger_fittings::HOLE_MARKER))
-            .collect();
+        let earlier: Vec<String> =
+            boxes(&measured).into_iter().map(|body| body.name).filter(|name| name.starts_with(crate::ledger_fittings::HOLE_MARKER)).collect();
         if !earlier.is_empty() {
             let _ = app.session.execute("solid.remove", &json!({ "bodies": earlier }));
         }
@@ -1132,10 +1101,8 @@ mod tests {
     #[test]
     fn a_foot_gets_one_screw_into_the_board_above_it() {
         // The desk's front-left corner: a 21 mm foot on the floor, the left side's bottom edge over it.
-        let bodies = vec![
-            b("foot - front left", [0.44, -458.34, -1.75], [21.78, -437.01, 8.76]),
-            b("side", [1.59, -600.07, 7.01], [20.64, 0.0, 736.6]),
-        ];
+        let bodies =
+            vec![b("foot - front left", [0.44, -458.34, -1.75], [21.78, -437.01, 8.76]), b("side", [1.59, -600.07, 7.01], [20.64, 0.0, 736.6])];
         let screws = foot_screws(&bodies, &panels_from(&bodies, None));
         assert_eq!(screws.len(), 1, "{screws:?}");
         let s = &screws[0];
@@ -1191,10 +1158,7 @@ mod tests {
 
     #[test]
     fn a_foot_under_a_board_lying_flat_screws_into_its_back_face() {
-        let bodies = vec![
-            b("foot", [100.0, 100.0, 0.0], [120.0, 120.0, 10.0]),
-            b("bottom", [0.0, 0.0, 10.0], [800.0, 400.0, 29.05]),
-        ];
+        let bodies = vec![b("foot", [100.0, 100.0, 0.0], [120.0, 120.0, 10.0]), b("bottom", [0.0, 0.0, 10.0], [800.0, 400.0, 29.05])];
         let screws = foot_screws(&bodies, &panels_from(&bodies, None));
         assert_eq!(screws.len(), 1, "{screws:?}");
         assert_eq!(screws[0].face, ledger_holes::Face::Back);

@@ -265,13 +265,7 @@ pub fn flipped_cup(cup: &Bore, board: ([f64; 3], [f64; 3])) -> Bore {
 /// fixed distance off the housing's face, so they follow it. `thick_axis` is the cup's board's thickness
 /// axis; the bore's board-frame position moves the same way `bores_now` tracks a slide, and the bolt (which
 /// shares the cup's board) mirrors its thickness coordinate.
-fn flip_ridden_bore(
-    mut bore: Bore,
-    frame: ([f64; 3], [f64; 3]),
-    pivot: [f64; 3],
-    thick_axis: usize,
-    cup_board: &str,
-) -> Bore {
+fn flip_ridden_bore(mut bore: Bore, frame: ([f64; 3], [f64; 3]), pivot: [f64; 3], thick_axis: usize, cup_board: &str) -> Bore {
     let old = bore.mouth;
     bore.mouth[thick_axis] = 2.0 * pivot[thick_axis] - bore.mouth[thick_axis];
     let delta = sub(bore.mouth, old);
@@ -282,6 +276,107 @@ fn flip_ridden_bore(
         bore.local[2] = bore.panel[2] - bore.local[2];
     }
     bore
+}
+
+/// How far a point on a board moves when the board goes from `before` to `after` (owner, 2026-12-22: re-skinning a
+/// board keeps the hardware already placed and moved by hand, and carries it along). Along each axis: the whole board's
+/// move where its size stayed, else the move of the face nearer the point - a pilot in a thinned side's inside face
+/// goes with that face, a cam three inches from a lengthened board's end goes with that end.
+pub fn point_moves(point: [f64; 3], before: ([f64; 3], [f64; 3]), after: ([f64; 3], [f64; 3])) -> [f64; 3] {
+    let mut out = [0.0; 3];
+    for k in 0..3 {
+        let (dlo, dhi) = (after.0[k] - before.0[k], after.1[k] - before.1[k]);
+        out[k] = if (dlo - dhi).abs() < 1e-6 || (point[k] - before.0[k]).abs() <= (point[k] - before.1[k]).abs() { dlo } else { dhi };
+    }
+    out
+}
+
+/// One fitting's move: its bores' boards' moves, the largest (the bores of one fitting move together; where their
+/// boards disagree, the check that follows says the fitting no longer fits).
+pub fn fitting_moves(
+    bores: &[Bore],
+    before: &std::collections::BTreeMap<String, ([f64; 3], [f64; 3])>,
+    after: &std::collections::BTreeMap<String, ([f64; 3], [f64; 3])>,
+) -> [f64; 3] {
+    bores
+        .iter()
+        .filter_map(|bore| Some(point_moves(bore.mouth, *before.get(&bore.board)?, *after.get(&bore.board)?)))
+        .fold([0.0; 3], |best, d| if len(d) > len(best) { d } else { best })
+}
+
+/// A bore at `mouth` in `panel`, its kind, face, size and station kept: where it is in the board as the board now is
+/// (the inverse of `hole_at_world`).
+fn rebased(bore: &Bore, mouth: [f64; 3], panel: &ledger_holes::Panel) -> Bore {
+    let l = panel.frame.to_local(mouth);
+    let y = if bore.face == Face::Back { -l[1] } else { l[1] };
+    let hole = ledger_holes::Hole {
+        part_id: panel.id,
+        station: bore.station,
+        kind: bore.kind,
+        face: bore.face,
+        at: [l[0], y, l[2] + panel.thickness / 2.0],
+        dia: bore.dia,
+        depth: bore.depth,
+    };
+    let mut out = crate::ledger_fittings::bore(panel, &hole);
+    out.board = bore.board.clone();
+    out
+}
+
+/// After boards were resized or moved (`before` -> as they are now): every recorded fitting - cams, dowels, pins, by
+/// rule or moved by hand - carried along with its boards, its record following; nothing is placed again. Answers how
+/// many moved and what no longer fits.
+pub fn follow_boards(app: &mut crate::SolveApp, before: &std::collections::BTreeMap<String, ([f64; 3], [f64; 3])>) -> (usize, Vec<String>) {
+    let mut records = load(app);
+    let Ok(measured) = app.session.execute("inspect.measure", &json!({})) else {
+        return (0, Vec::new());
+    };
+    let bodies = crate::ledger_cams::boxes(&measured);
+    let panels = crate::ledger_cams::panels_now(&bodies);
+    let after = boxes(app);
+    let mut moved = 0;
+    for (name, fitting) in records.iter_mut() {
+        let Some(body) = after.get(name).copied() else { continue };
+        let here = centre(body);
+        let bores = bores_now(fitting, here);
+        let delta = fitting_moves(&bores, before, &after);
+        if len(delta) < 0.01 {
+            continue;
+        }
+        if app.session.execute("solid.move", &json!({ "bodies": [name], "translate": delta })).is_err() {
+            continue;
+        }
+        moved += 1;
+        let mut frames = Vec::new();
+        fitting.bores = bores
+            .iter()
+            .zip(&fitting.frames)
+            .map(|(bore, frame)| match panels.iter().find(|p| p.name == bore.board) {
+                Some(panel) => {
+                    frames.push((panel.frame.x, panel.frame.y));
+                    rebased(bore, add(bore.mouth, delta), panel)
+                }
+                None => {
+                    frames.push(*frame);
+                    let mut b = bore.clone();
+                    b.mouth = add(b.mouth, delta);
+                    b
+                }
+            })
+            .collect();
+        fitting.frames = frames;
+        fitting.at = add(here, delta);
+    }
+    save(app, &records);
+    let now = boxes(app);
+    let all: Vec<(String, Bore)> = records.iter().flat_map(|(n, f)| f.bores.iter().map(move |b| (n.clone(), b.clone()))).collect();
+    let mut problems = Vec::new();
+    for (name, fitting) in &records {
+        if now.contains_key(name) {
+            problems.extend(check(name, &fitting.bores, &now, &all));
+        }
+    }
+    (moved, problems)
 }
 
 /// What is wrong with one fitting's bores against the boards as they stand, in words; empty when nothing is.
@@ -312,10 +407,8 @@ pub fn check(
             continue;
         }
         let r = bore.dia / 2.0;
-        let rim = (0..3)
-            .filter(|k| *k != a)
-            .map(|k| (bore.mouth[k] - r - board.0[k]).min(board.1[k] - bore.mouth[k] - r))
-            .fold(f64::INFINITY, f64::min);
+        let rim =
+            (0..3).filter(|k| *k != a).map(|k| (bore.mouth[k] - r - board.0[k]).min(board.1[k] - bore.mouth[k] - r)).fold(f64::INFINITY, f64::min);
         // A locking connector's cup is meant to break through the shelf's end (owner, 2026-12-21): no rim for it.
         if rim < RIM_MM - 1e-9 && bore.kind != HoleKind::ShelfLock {
             out.push(format!("{name}: the {} bore is {:.1} mm from the edge of {} (needs {RIM_MM:.0})", short(bore.kind), rim.max(0.0), bore.board));
@@ -376,9 +469,7 @@ pub fn as_one_step<T>(app: &mut crate::SolveApp, label: &str, work: impl FnOnce(
     let start = app.session.undo.len();
     let out = work(app);
     let undo = &mut app.session.undo;
-    if let Some(first) =
-        (0..undo.len().min(start + 1)).rev().find(|&i| undo.get(i).is_some_and(|s| std::sync::Arc::ptr_eq(&s.doc, &start_doc)))
-    {
+    if let Some(first) = (0..undo.len().min(start + 1)).rev().find(|&i| undo.get(i).is_some_and(|s| std::sync::Arc::ptr_eq(&s.doc, &start_doc))) {
         undo.truncate(first + 1);
         if let Some(step) = undo.get_mut(first) {
             step.label = label.to_owned();
@@ -494,9 +585,7 @@ pub fn snap_moved(app: &mut crate::SolveApp, moved: &[String]) -> Vec<String> {
         }
         let delta = sub(centre(*body), fitting.at);
         let off = sub(delta, scale(fitting.seam, dot(delta, fitting.seam)));
-        if len(off) > MOVED_MM
-            && app.session.execute("solid.move", &json!({ "bodies": [name], "translate": scale(off, -1.0) })).is_ok()
-        {
+        if len(off) > MOVED_MM && app.session.execute("solid.move", &json!({ "bodies": [name], "translate": scale(off, -1.0) })).is_ok() {
             back.push(name.clone());
         }
     }
@@ -519,6 +608,26 @@ pub fn seam_of(bores: &[&Bore], boards: &std::collections::BTreeMap<String, ([f6
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn hardware_follows_the_face_it_sits_on_when_a_board_is_resized() {
+        // A side 19 thick, thinned to 16 keeping its outside face (x = 0): the inside face goes from 19 to 16.
+        let before = ([0.0, 0.0, 0.0], [19.0, 300.0, 1800.0]);
+        let after = ([0.0, 0.0, 0.0], [16.0, 300.0, 1800.0]);
+        // A pilot in the inside face moves with it; one on the outside face does not.
+        assert_eq!(point_moves([19.0, 100.0, 900.0], before, after), [-3.0, 0.0, 0.0]);
+        assert_eq!(point_moves([0.0, 100.0, 900.0], before, after), [0.0, 0.0, 0.0]);
+        // A shelf moved 3 toward it moves everything on it by 3.
+        let shelf = ([19.0, 0.0, 500.0], [781.0, 300.0, 519.0]);
+        let moved = ([16.0, 0.0, 500.0], [778.0, 300.0, 519.0]);
+        assert_eq!(point_moves([700.0, 50.0, 510.0], shelf, moved), [-3.0, 0.0, 0.0]);
+        // A board lengthened at its top: a cam near the top goes up with it, one near the bottom stays.
+        let side = ([0.0, 0.0, 0.0], [19.0, 300.0, 1000.0]);
+        let longer = ([0.0, 0.0, 0.0], [19.0, 300.0, 1006.0]);
+        assert_eq!(point_moves([10.0, 76.0, 967.0], side, longer)[2], 6.0);
+        assert_eq!(point_moves([10.0, 76.0, 33.0], side, longer)[2], 0.0);
+    }
+
     use super::*;
 
     fn bore(board: &str, kind: HoleKind, face: Face, mouth: [f64; 3], dir: [f64; 3], dia: f64, depth: f64) -> Bore {
