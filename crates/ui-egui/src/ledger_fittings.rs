@@ -423,12 +423,12 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
             "bore": format!("{:?}", bore.kind),
             "station": bore.station,
             "face": match bore.face { Face::Front => "front", Face::Back => "back", Face::Edge => "edge" },
-            "x": round1(bore.local[0]),
-            "y": round1(bore.local[1]),
-            "z": round1(bore.local[2]),
+            "x": round3(bore.local[0]),
+            "y": round3(bore.local[1]),
+            "z": round3(bore.local[2]),
             "diameter": bore.dia,
             "depth": bore.depth,
-            "board_size": [round1(bore.panel[0]), round1(bore.panel[1]), round1(bore.panel[2])],
+            "board_size": [round3(bore.panel[0]), round3(bore.panel[1]), round3(bore.panel[2])],
             "mouth": [round1(bore.mouth[0]), round1(bore.mouth[1]), round1(bore.mouth[2])],
             "direction": bore.dir,
         }));
@@ -444,8 +444,16 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
         None => json!({ "format": "ledger-bores/1", "units": "mm", "holes": record }),
         Some(why) => json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "blocked": why }),
     };
-    crate::ledger_boards::set_ledger_entry(app, "bores", entry);
+    if let Err(why) = crate::ledger_boards::set_ledger_entry(app, "bores", entry) {
+        outcome.problems.push(format!("hole list: could not be saved in the design ({why})"));
+    }
     outcome
+}
+
+/// Sizes and places in the machine list: to the micron. To a tenth, 3/4" board (19.05) read as 19.0 on one board and 19.1
+/// on the next (owner, 2026-12-22).
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
 }
 
 fn round1(v: f64) -> f64 {

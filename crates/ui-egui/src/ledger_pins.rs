@@ -96,7 +96,7 @@ impl Default for PinSettings {
         PinSettings {
             dia: 5.0,
             depth: 12.0,
-            clearance: 0.5,
+            clearance: 1.0,
             pitch: 32.0,
             margin: 50.8,
             inset: 50.8,
@@ -199,6 +199,14 @@ pub(crate) fn end_moves(shelf: &Box3, carried: &Carried, clearance: f64) -> Vec<
         }
     }
     out
+}
+
+/// Whether a shelf's ends came out `clearance` short of its sides and nothing else of it changed.
+pub(crate) fn cut_right(was: &Box3, now: &Box3, carried: &Carried, clearance: f64) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+    near(now.lo[carried.span] - carried.ends[0].1, clearance)
+        && near(carried.ends[1].1 - now.hi[carried.span], clearance)
+        && (0..3).filter(|k| *k != carried.span).all(|k| near(was.lo[k], now.lo[k]) && near(was.hi[k], now.hi[k]))
 }
 
 /// One pin: the side it goes in, where its hole's mouth is and which way the drill goes, and its column's holes.
@@ -433,7 +441,15 @@ fn remove_cams_on(app: &mut crate::SolveApp, shelves: &BTreeSet<String>) -> usiz
     let mut records = crate::ledger_hand::load(app);
     let gone: Vec<String> = records
         .iter()
-        .filter(|(name, f)| !name.starts_with("pin ") && f.bores.iter().any(|b| shelves.contains(&b.board)))
+        .filter(|(_, f)| {
+            f.bores.iter().any(|b| shelves.contains(&b.board))
+                && f.bores.iter().any(|b| {
+                    matches!(
+                        b.kind,
+                        HoleKind::EdgeBolt | HoleKind::CamCup | HoleKind::MatePreHole | HoleKind::DowelEdge | HoleKind::DowelMateHole
+                    )
+                })
+        })
         .map(|(name, _)| name.clone())
         .collect();
     if gone.is_empty() {
@@ -578,8 +594,18 @@ fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
             Err(why) => outcome.refused.push(why),
         }
     }
+    let before = boards;
     let bodies = measure(app);
     let boards = boards_of(&bodies);
+    // Each cut checked by measuring: an end cut that lands on another face must be said, not drilled round.
+    for c in &carried {
+        let find = |list: &[Box3]| list.iter().find(|b| b.name == c.shelf).cloned();
+        if let (Some(was), Some(now)) = (find(&before), find(&boards)) {
+            if !cut_right(&was, &now, c, settings.clearance) {
+                outcome.refused.push(format!("{} did not come out {} mm clear at both ends - check its size", c.shelf, trim(settings.clearance)));
+            }
+        }
+    }
     let (spots, no_room) = pin_spots(&carried, &boards, &settings);
     outcome.refused.extend(no_room);
     // Each shelf onto its pins: they are in the column's holes, which start after the safety space.
@@ -680,8 +706,8 @@ fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
         // The connector as it comes: black plastic.
         let _ = app.session.execute("appearance.assign", &json!({ "bodies": black, "color": "#2E2E30" }));
     }
-    crate::ledger_boards::set_ledger_entry(app, KEY, json!(shelves.iter().collect::<Vec<_>>()));
-    crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, KEY, json!(shelves.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
     crate::ledger_cams::refile(app);
     // The shelves were picked for this; left selected, the next Calc Camlocks would narrow itself to them.
     app.session.selection.clear();
@@ -781,10 +807,10 @@ fn clear_inner(app: &mut crate::SolveApp) -> (String, bool) {
         }
     }
     set.retain(|n| !going.contains(n));
-    crate::ledger_boards::set_ledger_entry(app, KEY, json!(set.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, KEY, json!(set.iter().collect::<Vec<_>>()));
     let mut locked = locking(app);
     locked.retain(|n| set.contains(n));
-    crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
     crate::ledger_cams::refile(app);
     (
         format!(
@@ -860,6 +886,16 @@ mod tests {
         let c = carriers(&short, &boards).unwrap();
         assert!(end_moves(&short, &c, 0.5).is_empty());
         assert!(end_moves(&short, &c, 0.0).iter().all(|m| (m.distance - 0.5).abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_cut_that_took_the_underside_instead_of_the_end_is_caught() {
+        let boards = bookcase();
+        let c = carriers(&boards[5], &boards).unwrap();
+        let good = b("shelf (2)", [20.0, 0.0, 500.0], [780.0, 300.0, 519.0]);
+        assert!(cut_right(&boards[5], &good, &c, 1.0));
+        let shaved = b("shelf (2)", [19.0, 0.0, 501.0], [780.0, 300.0, 519.0]);
+        assert!(!cut_right(&boards[5], &shaved, &c, 1.0));
     }
 
     #[test]

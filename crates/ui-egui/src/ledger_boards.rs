@@ -92,10 +92,14 @@ pub(crate) fn ledger_meta(app: &mut SolveApp) -> serde_json::Map<String, serde_j
 }
 
 /// Set one entry under `shop.ledger`, keeping every other: the hole list beside the boards and the turned grain.
-pub(crate) fn set_ledger_entry(app: &mut SolveApp, key: &str, value: serde_json::Value) {
+pub(crate) fn set_ledger_entry(app: &mut SolveApp, key: &str, value: serde_json::Value) -> Result<(), String> {
     let mut meta = ledger_meta(app);
     meta.insert(key.to_owned(), value);
-    let _ = app.run("document.metadata.set", json!({ "values": { KEY: meta } }));
+    let done = app.run("document.metadata.set", json!({ "values": { KEY: meta } })).map(|_| ());
+    if let Err(why) = &done {
+        app.set_status(format!("Ledger's {key} could not be saved in the design: {why}"), true);
+    }
+    done
 }
 
 /// Carry the design's records across renames: a board's sheet limits and its turned grain are both kept by body name, so

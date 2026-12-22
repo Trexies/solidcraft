@@ -16,7 +16,8 @@
 use serde_json::{Value, json};
 
 /// How close two faces must be to count as touching, in mm. Imported drawings are off by hundredths.
-const TOUCH: f64 = 0.6;
+/// A shelf on pins stands 1 mm off its sides (owner, 2026-12-22) and must still follow a side that is resized.
+const TOUCH: f64 = 1.2;
 /// How much two boards must share across a face to be joined there, in mm - not just meet at a corner.
 const SHARE: f64 = 1.0;
 

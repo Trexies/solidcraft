@@ -628,7 +628,7 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
         }
         crate::ledger_hand::save(app, &record);
         let thin = thin_lines(&panels, &run);
-        crate::ledger_boards::set_ledger_entry(app, "too_thin", json!(thin));
+        let _ = crate::ledger_boards::set_ledger_entry(app, "too_thin", json!(thin));
     }
     let _ = kept_stations;
     for (colour, bodies) in &coloured {
@@ -780,7 +780,7 @@ pub fn clear_holes(app: &mut crate::SolveApp) -> usize {
         if !names.is_empty() {
             let _ = app.session.execute("solid.remove", &json!({ "bodies": names }));
         }
-        crate::ledger_boards::set_ledger_entry(app, "bores", json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }));
+        let _ = crate::ledger_boards::set_ledger_entry(app, "bores", json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }));
         refile(app);
         names.len()
     })
@@ -862,7 +862,7 @@ fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate:
     let mut outcome = crate::ledger_fittings::mark(app, &bores, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = thin;
-    outcome.problems = problems;
+    outcome.problems.extend(problems);
     refile(app);
     Some(outcome)
 }
@@ -937,7 +937,7 @@ fn holes_inner(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcom
     let mut outcome = crate::ledger_fittings::mark(app, &bores, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = refused;
-    outcome.problems = problems;
+    outcome.problems.extend(problems);
     refile(app);
     outcome
 }
