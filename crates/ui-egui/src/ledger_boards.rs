@@ -336,6 +336,22 @@ pub fn shop_hole_sizes(hardware: &[Hardware]) -> Vec<(ledger_holes::HoleKind, f6
 /// The shop's shelf pin, from Ledger's Hardware tab (the `shelf pin` row): its hole, and in its layout the shelf's
 /// clearance, the column's pitch and margin, the pins' inset and how far under the shelf they sit. What the row does not
 /// say keeps the default.
+/// Where the shop drills the cam's housing, from the board's edge (the cam row's `cam_centre_mm` in Ledger's Hardware
+/// tab, owner 2026-12-22); none: the engine's own (33).
+pub fn cam_centre() -> Option<f64> {
+    cam_centre_from(&hardware(false).0)
+}
+
+pub fn cam_centre_from(hardware: &[Hardware]) -> Option<f64> {
+    hardware
+        .iter()
+        .find(|row| row.kind == "cam")?
+        .params
+        .get("cam_centre_mm")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| *v > 0.0 && *v < 100.0)
+}
+
 pub fn pin_settings() -> crate::ledger_pins::PinSettings {
     pin_settings_from(&hardware(false).0)
 }

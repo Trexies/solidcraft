@@ -1006,7 +1006,12 @@ fn drill(panels: &mut [Panel], roles: &[Role], construction: Option<Construction
         }
     }
     let standard = ledger_holes::construction::standard_of(construction);
-    (plan_with_standard(panels, &Settings::default(), standard, &[]), Some(standard.name), String::new())
+    (plan_with_standard(panels, &shop_settings(), standard, &[]), Some(standard.name), String::new())
+}
+
+/// The engine's settings with what the shop set in Ledger's Hardware tab: where the cam's housing is drilled.
+fn shop_settings() -> Settings {
+    Settings { cam_centre_mm: crate::ledger_boards::cam_centre(), ..Settings::default() }
 }
 
 /// The standard's run, and what a reader must know about the parts it was given.
@@ -1027,7 +1032,7 @@ fn run_with(panels: &mut [Panel], roles: &[Role], standard: &'static Standard) -
     // The modesty's contact set is one no vendor string spells, so its joints only exist once the standard gives it
     // the shop's `固定` where the drawing left it undecided.
     declare_desk_links(panels, &read.declared);
-    let run = plan_with_standard(panels, &Settings::default(), standard, &read.declared);
+    let run = plan_with_standard(panels, &shop_settings(), standard, &read.declared);
     (run, Some(standard.name), note)
 }
 
