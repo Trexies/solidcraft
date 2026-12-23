@@ -203,6 +203,9 @@ pub fn name_parts(app: &mut crate::SolveApp) -> (usize, usize) {
             };
         }
     }
+    for want in wanted.iter_mut().filter(|want| *want != "unnamed") {
+        *want = capitalized(want);
+    }
     // A body that keeps its present name - a marker, or one the shape cannot name - holds it: no other body is given it.
     let mut used: Vec<String> =
         bodies.iter().zip(&wanted).filter(|(_, want)| *want == "unnamed").map(|(body, _)| body.name.clone()).collect();
@@ -269,14 +272,29 @@ fn rename(app: &mut crate::SolveApp, from: &str, to: &str) -> bool {
     app.session.execute("body.rename", &json!({ "body": from, "name": to })).is_ok()
 }
 
+/// The first letter of each word as a capital: `panel - front` is given as `Panel - Front` (owner, 2026-12-23). The rules
+/// above are written, and compared, in lower case.
+fn capitalized(name: &str) -> String {
+    let mut start = true;
+    name.chars()
+        .map(|c| {
+            let c = if start { c.to_ascii_uppercase() } else { c };
+            start = c == ' ';
+            c
+        })
+        .collect()
+}
+
 /// `base` when no body is called that, else the first free `base (2)`, `base (3)`, …
 fn next_free(base: &str, used: &[String]) -> String {
-    if !used.iter().any(|name| name == base) {
+    // `side` and `Side` would read as one board on a cut list.
+    let taken = |wanted: &str| used.iter().any(|name| name.eq_ignore_ascii_case(wanted));
+    if !taken(base) {
         return base.to_owned();
     }
     (2..)
         .map(|n| format!("{base} ({n})"))
-        .find(|name| !used.contains(name))
+        .find(|name| !taken(name))
         .expect("a free number")
 }
 
@@ -317,5 +335,39 @@ mod tests {
         let used = vec!["side".to_owned(), "side (2)".to_owned()];
         assert_eq!(next_free("side", &used), "side (3)");
         assert_eq!(next_free("top", &used), "top");
+        assert_eq!(next_free("Side", &used), "Side (3)");
+    }
+
+    /// The button itself: capitals on every word, the hardware's own names and records kept, a design named before in lower
+    /// case brought along, and a second press changes nothing.
+    #[test]
+    fn the_button_capitalizes_every_word_and_the_hardware_follows() {
+        let names = |app: &crate::SolveApp| -> Vec<String> { app.session.model.state().bodies.iter().map(|b| b.name.clone()).collect() };
+        for before in [["Part (1)", "Part (2)", "Part (3)", "Part (4)", "Part (5)", "Part (6)"], ["side", "side (2)", "panel - rear", "top", "shelf", "foot - front left"]] {
+            let mut h = crate::scenario::Harness::new();
+            for (name, lo, size) in [
+                (before[0], [0.0, 0.0, 10.0], [19.05, 400.0, 790.0]),
+                (before[1], [780.95, 0.0, 10.0], [19.05, 400.0, 790.0]),
+                (before[2], [19.05, 380.95, 10.0], [761.9, 19.05, 790.0]),
+                (before[3], [0.0, 0.0, 800.0], [800.0, 400.0, 25.4]),
+                (before[4], [19.05, 0.0, 400.0], [761.9, 380.95, 19.05]),
+                (before[5], [30.0, 30.0, 0.0], [21.0, 21.0, 10.0]),
+                ("cam 1", [5.0, 100.0, 760.0], [15.0, 15.0, 12.0]),
+            ] {
+                h.app.run("solid.box", json!({"corner": lo, "length": size[0], "width": size[1], "height": size[2], "body_name": name})).unwrap();
+            }
+            let fittings = json!({"cam 1": {"key": format!("{}|{}|cam|0", before[0], before[3]), "bores": [{"board": before[0]}, {"board": before[3]}]}});
+            crate::ledger_boards::set_ledger_entry(&mut h.app, "fittings", fittings).unwrap();
+            crate::ledger_boards::set_ledger_entry(&mut h.app, "adjustable_shelves", json!([before[4]])).unwrap();
+            let want = ["Side", "Side (2)", "Panel - Rear", "Top", "Shelf", "Foot - Front Left", "cam 1"];
+            assert_eq!(name_parts(&mut h.app), (6, 0));
+            assert_eq!(names(&h.app), want);
+            let meta = crate::ledger_boards::ledger_meta(&mut h.app);
+            assert_eq!(meta["fittings"]["cam 1"]["key"], "Side|Top|cam|0");
+            assert_eq!(meta["adjustable_shelves"], json!(["Shelf"]));
+            assert!(crate::ledger_cams::stays_solid("Foot - Front Left"));
+            assert_eq!(name_parts(&mut h.app).0, 0, "nothing left to name");
+            assert_eq!(names(&h.app), want);
+        }
     }
 }
