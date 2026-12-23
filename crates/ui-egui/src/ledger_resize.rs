@@ -223,10 +223,10 @@ pub fn apply(app: &mut crate::SolveApp, plan: &Plan) -> Result<(), String> {
         let done = match step {
             Step::Offset { body, at, distance } => app.session.execute(
                 "solid.offset_face",
-                &json!({ "faces": [at], "distance": distance, "body": body }),
+                &crate::ledger_fittings::in_mm(json!({ "faces": [at], "distance": distance, "body": body })),
             ),
             Step::Shift { body, by } => {
-                app.session.execute("solid.move", &json!({ "bodies": [body], "translate": by }))
+                app.session.execute("solid.move", &crate::ledger_fittings::in_mm(json!({ "bodies": [body], "translate": by })))
             }
         };
         if let Err(error) = done {

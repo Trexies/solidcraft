@@ -113,6 +113,8 @@ pub mod ledger_fittings;
 pub(crate) mod ledger_joints;
 pub mod ledger_naming;
 pub mod ledger_resize;
+#[cfg(test)]
+mod ledger_units_tests;
 pub mod ledger_hand;
 pub mod ledger_insert;
 pub mod ledger_handle;

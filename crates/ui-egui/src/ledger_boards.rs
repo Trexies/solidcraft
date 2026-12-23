@@ -737,14 +737,14 @@ pub fn insert(app: &mut SolveApp, board: &Board, cut: (f64, f64)) -> Result<Stri
     let x = bench_end(app)?;
     app.run(
         "solid.box",
-        json!({
+        crate::ledger_fittings::in_mm(json!({
             "length": width,
             "width": height,
             "height": board.thickness,
             "center": [x + width / 2.0, height / 2.0, board.thickness / 2.0],
             "name": name,
             "body_name": name,
-        }),
+        })),
     )?;
     app.run("appearance.assign", json!({ "bodies": [name], "color": colour }))?;
     if board.density_g_cm3.is_some() {
@@ -1234,7 +1234,7 @@ pub fn snap_after_move(app: &mut SolveApp, command: &str, params: &serde_json::V
     if !moved.is_empty()
         && boards.len() > moved.len()
         && let Some((name, translate)) = nearest_snap(app, &boards, &moved)
-        && app.run("solid.move", json!({ "bodies": [name], "translate": translate })).is_ok()
+        && app.run("solid.move", crate::ledger_fittings::in_mm(json!({ "bodies": [name], "translate": translate }))).is_ok()
     {
         app.set_status(format!("snapped {name} flush"), false);
     }

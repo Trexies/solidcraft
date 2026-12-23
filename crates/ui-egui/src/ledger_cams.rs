@@ -566,14 +566,14 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
             None => {
                 let made = app.session.execute(
                     "solid.box",
-                    &json!({
+                    &crate::ledger_fittings::in_mm(json!({
                         "length": MARKER,
                         "width": MARKER,
                         "height": MARKER_DEEP,
                         "center": station.at,
                         "name": name,
                         "body_name": name,
-                    }),
+                    })),
                 );
                 // Only what the kernel actually made is filed: a refused box must not leave a name in a folder, and a
                 // name the kernel had to change must be filed under the name the tree now shows.

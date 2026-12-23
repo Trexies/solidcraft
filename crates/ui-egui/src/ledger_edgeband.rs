@@ -359,13 +359,13 @@ fn cap_ring(app: &mut crate::SolveApp, band: &Box3, panel: &Box3) -> Option<bool
     let cap = format!("{} cap", band.name);
     let opening = format!("{} opening", band.name);
     let block = |name: &str, lo: [f64; 3], hi: [f64; 3]| {
-        json!({
+        crate::ledger_fittings::in_mm(json!({
             "length": hi[0] - lo[0],
             "width": hi[1] - lo[1],
             "height": hi[2] - lo[2],
             "corner": lo,
             "body_name": name,
-        })
+        }))
     };
     let steps = [
         ("solid.box", block(&cap, lo, hi)),

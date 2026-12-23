@@ -470,7 +470,7 @@ fn remove_cams_on(app: &mut crate::SolveApp, shelves: &BTreeSet<String>) -> usiz
 fn move_ends(app: &mut crate::SolveApp, moves: &[EndMove]) -> Result<(), String> {
     for step in moves {
         app.session
-            .execute("solid.offset_face", &json!({ "faces": [step.at], "distance": step.distance, "body": step.body }))
+            .execute("solid.offset_face", &crate::ledger_fittings::in_mm(json!({ "faces": [step.at], "distance": step.distance, "body": step.body })))
             .map_err(|error| format!("{} could not be shortened ({error})", step.body))?;
     }
     Ok(())
@@ -612,7 +612,7 @@ fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
     let mut moved: BTreeSet<String> = BTreeSet::new();
     for spot in &spots {
         if spot.shift.abs() > NUDGE && moved.insert(spot.shelf.clone()) {
-            if let Err(error) = app.session.execute("solid.move", &json!({ "bodies": [spot.shelf], "translate": [0.0, 0.0, spot.shift] })) {
+            if let Err(error) = app.session.execute("solid.move", &crate::ledger_fittings::in_mm(json!({ "bodies": [spot.shelf], "translate": [0.0, 0.0, spot.shift] }))) {
                 outcome.refused.push(format!("{} could not be moved onto its pins ({error})", spot.shelf));
             } else {
                 outcome.moved.push(format!("{} {}{} mm", spot.shelf, if spot.shift > 0.0 { "up " } else { "down " }, trim(spot.shift.abs())));

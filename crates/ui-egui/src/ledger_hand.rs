@@ -343,7 +343,7 @@ pub fn follow_boards(app: &mut crate::SolveApp, before: &std::collections::BTree
         if len(delta) < 0.01 {
             continue;
         }
-        if app.session.execute("solid.move", &json!({ "bodies": [name], "translate": delta })).is_err() {
+        if app.session.execute("solid.move", &crate::ledger_fittings::in_mm(json!({ "bodies": [name], "translate": delta }))).is_err() {
             continue;
         }
         moved += 1;
@@ -534,9 +534,9 @@ pub fn flip(app: &mut crate::SolveApp, chosen: &[String]) -> Flipped {
         let thick_axis = axis_of(bores[cup].dir);
         let mut pivot = bolt.mouth;
         pivot[thick_axis] = (board.0[thick_axis] + board.1[thick_axis]) / 2.0;
-        let moved = app.session.execute("solid.move", &json!({ "bodies": [name], "translate": scale(pivot, -1.0) })).is_ok()
+        let moved = app.session.execute("solid.move", &crate::ledger_fittings::in_mm(json!({ "bodies": [name], "translate": scale(pivot, -1.0) }))).is_ok()
             && app.session.execute("solid.move", &json!({ "bodies": [name], "axis": bolt.dir, "angle": "180 deg" })).is_ok()
-            && app.session.execute("solid.move", &json!({ "bodies": [name], "translate": pivot })).is_ok();
+            && app.session.execute("solid.move", &crate::ledger_fittings::in_mm(json!({ "bodies": [name], "translate": pivot }))).is_ok();
         if !moved {
             refused.push(name.clone());
             continue;
@@ -585,7 +585,7 @@ pub fn snap_moved(app: &mut crate::SolveApp, moved: &[String]) -> Vec<String> {
         }
         let delta = sub(centre(*body), fitting.at);
         let off = sub(delta, scale(fitting.seam, dot(delta, fitting.seam)));
-        if len(off) > MOVED_MM && app.session.execute("solid.move", &json!({ "bodies": [name], "translate": scale(off, -1.0) })).is_ok() {
+        if len(off) > MOVED_MM && app.session.execute("solid.move", &crate::ledger_fittings::in_mm(json!({ "bodies": [name], "translate": scale(off, -1.0) }))).is_ok() {
             back.push(name.clone());
         }
     }

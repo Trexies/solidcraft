@@ -276,11 +276,26 @@ pub fn colour(fastener: Fastener) -> &'static str {
     }
 }
 
+/// A `solid.*` command's sizes with their unit written in. Ledger works in millimetres, but a bare length means the
+/// design's own units: in a design switched to inches a 15 mm cam was drawn 15 inches across (shop report,
+/// 2026-12-23), and a shelf moved 7 mm onto its pins went 187. Points are not touched: theirs are always millimetres.
+pub(crate) fn in_mm(mut params: Value) -> Value {
+    for key in ["length", "width", "height", "diameter", "distance"] {
+        if let Some(mm) = params.get(key).and_then(Value::as_f64) {
+            params[key] = json!(format!("{mm} mm"));
+        }
+    }
+    if let Some(by) = params.get("translate").and_then(Value::as_array) {
+        params["translate"] = by.iter().map(|v| v.as_f64().map_or_else(|| v.clone(), |mm| json!(format!("{mm} mm")))).collect();
+    }
+    params
+}
+
 /// Draw one fitting under `name`. Answers the body's name as the tree shows it, or `None` when nothing was made.
 pub fn draw(app: &mut crate::SolveApp, name: &str, steps: Vec<Step>) -> Option<String> {
     let mut steps = steps.into_iter();
     let first = steps.next()?;
-    let mut params = first.params;
+    let mut params = in_mm(first.params);
     params["name"] = json!(name);
     params["body_name"] = json!(name);
     let made = app.session.execute(first.command, &params).ok()?;
@@ -291,7 +306,7 @@ pub fn draw(app: &mut crate::SolveApp, name: &str, steps: Vec<Step>) -> Option<S
         .and_then(Value::as_str)
         .map_or_else(|| name.to_owned(), str::to_owned);
     for step in steps {
-        let mut params = step.params;
+        let mut params = in_mm(step.params);
         params["targets"] = json!([body]);
         // A cut that misses (a housing sunk deeper than its notch) leaves the part plainer, never missing.
         let _ = app.session.execute(step.command, &params);
@@ -404,14 +419,14 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
         // A hair proud of the face, so the marker reads as the bore's mouth rather than vanishing into the board.
         let made = app.session.execute(
             "solid.cylinder",
-            &json!({
+            &in_mm(json!({
                 "base": add(bore.mouth, scale(bore.dir, -0.3)),
                 "axis": bore.dir,
                 "diameter": bore.dia,
                 "height": bore.depth + 0.3,
                 "name": name,
                 "body_name": name,
-            }),
+            })),
         );
         let Ok(made) = made else {
             outcome.refused += 1;
