@@ -8223,7 +8223,17 @@ pub fn face_point_state<'a>(doc: &Document, st: &'a ModelState, kind: &FeatureKi
 pub fn face_point_names(doc: &Document, st: &ModelState, kind: &FeatureKind, comp: u64) -> Vec<String> {
     let pts = kind.face_points();
     if !matches!(kind, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. }) {
-        return crate::naming::face_names_at(st, &pts);
+        // A feature that works on one body names the faces of *that* body: where two boards touch, the point lies on
+        // both, and the other board's name can be a different face of this one (a shelf's end cut took its underside).
+        let own = kind.face_body().and_then(|name| st.bodies.iter().find(|b| b.name == name));
+        return pts
+            .iter()
+            .map(|p| {
+                own.and_then(|b| crate::naming::face_name_at_body(b, *p))
+                    .or_else(|| crate::naming::face_names_at(st, &[*p]).into_iter().next())
+                    .unwrap_or_default()
+            })
+            .collect();
     }
     let fst = face_point_state(doc, st, kind, comp);
     let normal = match kind {
@@ -9000,6 +9010,24 @@ mod named_face_lookup_tests {
         }
         let moved = crate::name_lookup::locate_face_on_body(&st, Some("Part1"), &name, top).unwrap();
         assert_eq!((moved.body, moved.split), (2, false));
+    }
+
+    /// Two boards touching: the picked point lies on both. The feature's own body names the face, not whichever body
+    /// comes first (a shelf's end cut was recorded under the side's face name, and shaved the shelf's underside).
+    #[test]
+    fn a_face_two_bodies_share_is_named_on_the_body_the_feature_names() {
+        let mut st = ModelState::default();
+        for (i, x) in [0.0, 10.0].into_iter().enumerate() {
+            let cube = kernel::box_solid(Vec3::new(x, 0.0, 0.0), Vec3::new(x + 10.0, 10.0, 10.0)).unwrap();
+            st.bodies.push(ModelBody::new(format!("Part{i}"), cube, 1));
+        }
+        let shared = Vec3::new(10.0, 5.0, 5.0);
+        let (first, second) = (name_at(&st, "Part0", shared), name_at(&st, "Part1", shared));
+        assert_ne!(first, second);
+        for (body, want) in [("Part0", first), ("Part1", second)] {
+            let kind = FeatureKind::OffsetFace { faces: vec![crate::FacePick(shared)], distance: "1".into(), body: Some(body.into()) };
+            assert_eq!(face_point_names(&Document::default(), &st, &kind, 0), vec![want], "{body}");
+        }
     }
 
     /// A copy of a body has its source's face names. Over every body the name finds the face on

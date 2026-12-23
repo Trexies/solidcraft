@@ -96,7 +96,7 @@ impl Default for PinSettings {
         PinSettings {
             dia: 5.0,
             depth: 12.0,
-            clearance: 0.5,
+            clearance: 1.0,
             pitch: 32.0,
             margin: 50.8,
             inset: 50.8,
@@ -201,6 +201,14 @@ pub(crate) fn end_moves(shelf: &Box3, carried: &Carried, clearance: f64) -> Vec<
     out
 }
 
+/// Whether a shelf's ends came out `clearance` short of its sides and nothing else of it changed.
+pub(crate) fn cut_right(was: &Box3, now: &Box3, carried: &Carried, clearance: f64) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+    near(now.lo[carried.span] - carried.ends[0].1, clearance)
+        && near(carried.ends[1].1 - now.hi[carried.span], clearance)
+        && (0..3).filter(|k| *k != carried.span).all(|k| near(was.lo[k], now.lo[k]) && near(was.hi[k], now.hi[k]))
+}
+
 /// One pin: the side it goes in, where its hole's mouth is and which way the drill goes, and its column's holes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PinSpot {
@@ -233,16 +241,8 @@ fn column_range(shelf: &Box3, carried: &Carried, side: &Box3, boards: &[Box3], m
             && overlap((b.lo[span], b.hi[span]), bay) > SHARE
             && overlap((b.lo[depth], b.hi[depth]), (shelf.lo[depth], shelf.hi[depth])) > SHARE
     };
-    let lower = boards
-        .iter()
-        .filter(|b| across(b) && b.hi[2] <= shelf.lo[2] + 0.5)
-        .map(|b| b.hi[2])
-        .fold(side.lo[2], f64::max);
-    let upper = boards
-        .iter()
-        .filter(|b| across(b) && b.lo[2] >= shelf.hi[2] - 0.5)
-        .map(|b| b.lo[2])
-        .fold(side.hi[2], f64::min);
+    let lower = boards.iter().filter(|b| across(b) && b.hi[2] <= shelf.lo[2] + 0.5).map(|b| b.hi[2]).fold(side.lo[2], f64::max);
+    let upper = boards.iter().filter(|b| across(b) && b.lo[2] >= shelf.hi[2] - 0.5).map(|b| b.lo[2]).fold(side.hi[2], f64::min);
     (lower, upper)
 }
 
@@ -355,11 +355,7 @@ pub(crate) fn pin_spots(shelves: &[Carried], boards: &[Box3], settings: &PinSett
 /// A hole at `mouth` in `panel`'s face, as the engine would write it.
 fn hole_in(panel: &Panel, mouth: [f64; 3], (dia, depth): (f64, f64), station: u32, kind: HoleKind) -> Hole {
     let local = panel.frame.to_local(mouth);
-    let (face, at) = if local[2] >= 0.0 {
-        (Face::Front, [local[0], local[1], panel.thickness])
-    } else {
-        (Face::Back, [local[0], -local[1], 0.0])
-    };
+    let (face, at) = if local[2] >= 0.0 { (Face::Front, [local[0], local[1], panel.thickness]) } else { (Face::Back, [local[0], -local[1], 0.0]) };
     Hole { part_id: panel.id, station, kind, face, at, dia, depth }
 }
 
@@ -430,12 +426,30 @@ fn remove_pins(app: &mut crate::SolveApp, shelves: Option<&BTreeSet<String>>) ->
     gone.len().max(bodies.len())
 }
 
+/// Every cam and dowel on a shelf held on pins taken off (owner, 2026-12-22: a pinned shelf never gets cams or dowels,
+/// whatever pass ran - Calc Camlocks, one kept by hand, a re-skin). Answers how many.
+pub fn purge_shelf_hardware(app: &mut crate::SolveApp) -> usize {
+    let shelves = adjustable(app);
+    if shelves.is_empty() {
+        return 0;
+    }
+    remove_cams_on(app, &shelves)
+}
+
 /// Cams and dowels that join an adjustable shelf: an adjustable shelf is never cammed. Answers how many were taken off.
 fn remove_cams_on(app: &mut crate::SolveApp, shelves: &BTreeSet<String>) -> usize {
     let mut records = crate::ledger_hand::load(app);
     let gone: Vec<String> = records
         .iter()
-        .filter(|(name, f)| !name.starts_with("pin ") && f.bores.iter().any(|b| shelves.contains(&b.board)))
+        .filter(|(_, f)| {
+            f.bores.iter().any(|b| shelves.contains(&b.board))
+                && f.bores.iter().any(|b| {
+                    matches!(
+                        b.kind,
+                        HoleKind::EdgeBolt | HoleKind::CamCup | HoleKind::MatePreHole | HoleKind::DowelEdge | HoleKind::DowelMateHole
+                    )
+                })
+        })
         .map(|(name, _)| name.clone())
         .collect();
     if gone.is_empty() {
@@ -456,7 +470,7 @@ fn remove_cams_on(app: &mut crate::SolveApp, shelves: &BTreeSet<String>) -> usiz
 fn move_ends(app: &mut crate::SolveApp, moves: &[EndMove]) -> Result<(), String> {
     for step in moves {
         app.session
-            .execute("solid.offset_face", &json!({ "faces": [step.at], "distance": step.distance, "body": step.body }))
+            .execute("solid.offset_face", &crate::ledger_fittings::in_mm(json!({ "faces": [step.at], "distance": step.distance, "body": step.body })))
             .map_err(|error| format!("{} could not be shortened ({error})", step.body))?;
     }
     Ok(())
@@ -538,8 +552,7 @@ fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
     let settings = crate::ledger_boards::pin_settings();
     let bodies = measure(app);
     let boards = boards_of(&bodies);
-    let selected: Vec<String> =
-        crate::ledger_resize::selected(app).into_iter().filter(|n| boards.iter().any(|b| &b.name == n)).collect();
+    let selected: Vec<String> = crate::ledger_resize::selected(app).into_iter().filter(|n| boards.iter().any(|b| &b.name == n)).collect();
     let mut wanted = adjustable(app);
     let mut locked = locking(app);
     // A shelf renamed or deleted since is forgotten.
@@ -581,17 +594,25 @@ fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
             Err(why) => outcome.refused.push(why),
         }
     }
+    let before = boards;
     let bodies = measure(app);
     let boards = boards_of(&bodies);
+    // Each cut checked by measuring: an end cut that lands on another face must be said, not drilled round.
+    for c in &carried {
+        let find = |list: &[Box3]| list.iter().find(|b| b.name == c.shelf).cloned();
+        if let (Some(was), Some(now)) = (find(&before), find(&boards)) {
+            if !cut_right(&was, &now, c, settings.clearance) {
+                outcome.refused.push(format!("{} did not come out {} mm clear at both ends - check its size", c.shelf, trim(settings.clearance)));
+            }
+        }
+    }
     let (spots, no_room) = pin_spots(&carried, &boards, &settings);
     outcome.refused.extend(no_room);
     // Each shelf onto its pins: they are in the column's holes, which start after the safety space.
     let mut moved: BTreeSet<String> = BTreeSet::new();
     for spot in &spots {
         if spot.shift.abs() > NUDGE && moved.insert(spot.shelf.clone()) {
-            if let Err(error) =
-                app.session.execute("solid.move", &json!({ "bodies": [spot.shelf], "translate": [0.0, 0.0, spot.shift] }))
-            {
+            if let Err(error) = app.session.execute("solid.move", &crate::ledger_fittings::in_mm(json!({ "bodies": [spot.shelf], "translate": [0.0, 0.0, spot.shift] }))) {
                 outcome.refused.push(format!("{} could not be moved onto its pins ({error})", spot.shelf));
             } else {
                 outcome.moved.push(format!("{} {}{} mm", spot.shelf, if spot.shift > 0.0 { "up " } else { "down " }, trim(spot.shift.abs())));
@@ -624,19 +645,14 @@ fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
         let shelf_under = spot.mouth[2] + spot.below;
         let body = if spot.lock {
             // The cup's bore in the shelf's underside, its centre in from the shelf's end, square under the screw.
-            let (Some(shelf), Some(shelf_panel)) =
-                (boards.iter().find(|b| b.name == spot.shelf), panels.iter().find(|p| p.name == spot.shelf))
+            let (Some(shelf), Some(shelf_panel)) = (boards.iter().find(|b| b.name == spot.shelf), panels.iter().find(|p| p.name == spot.shelf))
             else {
                 outcome.refused.push(format!("{} could not be bored for its connectors", spot.shelf));
                 continue;
             };
             let span = if spot.dir[0].abs() > 0.5 { 0 } else { 1 };
             let mut cup = spot.mouth;
-            cup[span] = if spot.which.starts_with("low") {
-                shelf.lo[span] + settings.lock_from_end
-            } else {
-                shelf.hi[span] - settings.lock_from_end
-            };
+            cup[span] = if spot.which.starts_with("low") { shelf.lo[span] + settings.lock_from_end } else { shelf.hi[span] - settings.lock_from_end };
             cup[2] = shelf.lo[2];
             bores.push(crate::ledger_fittings::bore(
                 shelf_panel,
@@ -677,30 +693,21 @@ fn calc_inner(app: &mut crate::SolveApp, kind: Kind) -> PinsOutcome {
         }
         records.insert(
             body,
-            crate::ledger_hand::Fitting {
-                key,
-                bores,
-                at: crate::ledger_hand::centre(b),
-                seam: [0.0; 3],
-                frames,
-                flipped: false,
-                hand: false,
-            },
+            crate::ledger_hand::Fitting { key, bores, at: crate::ledger_hand::centre(b), seam: [0.0; 3], frames, flipped: false, hand: false },
         );
     }
     crate::ledger_hand::save(app, &records);
     if !colour.is_empty() {
-        let _ = app.session.execute(
-            "appearance.assign",
-            &json!({ "bodies": colour, "color": crate::ledger_fittings::colour(ledger_holes::Fastener::ShelfPin) }),
-        );
+        let _ = app
+            .session
+            .execute("appearance.assign", &json!({ "bodies": colour, "color": crate::ledger_fittings::colour(ledger_holes::Fastener::ShelfPin) }));
     }
     if !black.is_empty() {
         // The connector as it comes: black plastic.
         let _ = app.session.execute("appearance.assign", &json!({ "bodies": black, "color": "#2E2E30" }));
     }
-    crate::ledger_boards::set_ledger_entry(app, KEY, json!(shelves.iter().collect::<Vec<_>>()));
-    crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, KEY, json!(shelves.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
     crate::ledger_cams::refile(app);
     // The shelves were picked for this; left selected, the next Calc Camlocks would narrow itself to them.
     app.session.selection.clear();
@@ -782,8 +789,7 @@ fn clear_inner(app: &mut crate::SolveApp) -> (String, bool) {
     let bodies = measure(app);
     let boards = boards_of(&bodies);
     let mut set = adjustable(app);
-    let selected: BTreeSet<String> =
-        crate::ledger_resize::selected(app).into_iter().filter(|n| set.contains(n)).collect();
+    let selected: BTreeSet<String> = crate::ledger_resize::selected(app).into_iter().filter(|n| set.contains(n)).collect();
     let going: BTreeSet<String> = if selected.is_empty() { set.clone() } else { selected };
     if going.is_empty() {
         let n = remove_pins(app, None);
@@ -801,10 +807,10 @@ fn clear_inner(app: &mut crate::SolveApp) -> (String, bool) {
         }
     }
     set.retain(|n| !going.contains(n));
-    crate::ledger_boards::set_ledger_entry(app, KEY, json!(set.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, KEY, json!(set.iter().collect::<Vec<_>>()));
     let mut locked = locking(app);
     locked.retain(|n| set.contains(n));
-    crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
+    let _ = crate::ledger_boards::set_ledger_entry(app, LOCK_KEY, json!(locked.iter().collect::<Vec<_>>()));
     crate::ledger_cams::refile(app);
     (
         format!(
@@ -880,6 +886,16 @@ mod tests {
         let c = carriers(&short, &boards).unwrap();
         assert!(end_moves(&short, &c, 0.5).is_empty());
         assert!(end_moves(&short, &c, 0.0).iter().all(|m| (m.distance - 0.5).abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_cut_that_took_the_underside_instead_of_the_end_is_caught() {
+        let boards = bookcase();
+        let c = carriers(&boards[5], &boards).unwrap();
+        let good = b("shelf (2)", [20.0, 0.0, 500.0], [780.0, 300.0, 519.0]);
+        assert!(cut_right(&boards[5], &good, &c, 1.0));
+        let shaved = b("shelf (2)", [19.0, 0.0, 501.0], [780.0, 300.0, 519.0]);
+        assert!(!cut_right(&boards[5], &shaved, &c, 1.0));
     }
 
     #[test]

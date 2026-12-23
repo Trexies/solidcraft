@@ -276,11 +276,26 @@ pub fn colour(fastener: Fastener) -> &'static str {
     }
 }
 
+/// A `solid.*` command's sizes with their unit written in. Ledger works in millimetres, but a bare length means the
+/// design's own units: in a design switched to inches a 15 mm cam was drawn 15 inches across (shop report,
+/// 2026-12-23), and a shelf moved 7 mm onto its pins went 187. Points are not touched: theirs are always millimetres.
+pub(crate) fn in_mm(mut params: Value) -> Value {
+    for key in ["length", "width", "height", "diameter", "distance"] {
+        if let Some(mm) = params.get(key).and_then(Value::as_f64) {
+            params[key] = json!(format!("{mm} mm"));
+        }
+    }
+    if let Some(by) = params.get("translate").and_then(Value::as_array) {
+        params["translate"] = by.iter().map(|v| v.as_f64().map_or_else(|| v.clone(), |mm| json!(format!("{mm} mm")))).collect();
+    }
+    params
+}
+
 /// Draw one fitting under `name`. Answers the body's name as the tree shows it, or `None` when nothing was made.
 pub fn draw(app: &mut crate::SolveApp, name: &str, steps: Vec<Step>) -> Option<String> {
     let mut steps = steps.into_iter();
     let first = steps.next()?;
-    let mut params = first.params;
+    let mut params = in_mm(first.params);
     params["name"] = json!(name);
     params["body_name"] = json!(name);
     let made = app.session.execute(first.command, &params).ok()?;
@@ -291,7 +306,7 @@ pub fn draw(app: &mut crate::SolveApp, name: &str, steps: Vec<Step>) -> Option<S
         .and_then(Value::as_str)
         .map_or_else(|| name.to_owned(), str::to_owned);
     for step in steps {
-        let mut params = step.params;
+        let mut params = in_mm(step.params);
         params["targets"] = json!([body]);
         // A cut that misses (a housing sunk deeper than its notch) leaves the part plainer, never missing.
         let _ = app.session.execute(step.command, &params);
@@ -316,12 +331,22 @@ pub struct HolesOutcome {
     pub too_thin: Vec<String>,
     /// Fittings moved or flipped somewhere their holes cannot go (off the joint, through an edge, into another hole).
     pub problems: Vec<String>,
+    /// Why the design refused the hole list: nothing was saved for the machine.
+    pub unsaved: Option<String>,
 }
 
 impl HolesOutcome {
+    /// Whether the message is one to act on: no hole list was saved.
+    pub fn is_warning(&self) -> bool {
+        self.unsaved.is_some() || !self.too_thin.is_empty() || !self.problems.is_empty()
+    }
+
     pub fn message(&self) -> String {
         if let Some(why) = &self.nothing {
             return why.clone();
+        }
+        if let Some(why) = &self.unsaved {
+            return format!("{} holes drawn, but the hole list could NOT be saved for the machine: {why}", self.drawn);
         }
         if !self.problems.is_empty() {
             let fittings: std::collections::BTreeSet<&str> =
@@ -394,14 +419,14 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
         // A hair proud of the face, so the marker reads as the bore's mouth rather than vanishing into the board.
         let made = app.session.execute(
             "solid.cylinder",
-            &json!({
+            &in_mm(json!({
                 "base": add(bore.mouth, scale(bore.dir, -0.3)),
                 "axis": bore.dir,
                 "diameter": bore.dia,
                 "height": bore.depth + 0.3,
                 "name": name,
                 "body_name": name,
-            }),
+            })),
         );
         let Ok(made) = made else {
             outcome.refused += 1;
@@ -423,12 +448,12 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
             "bore": format!("{:?}", bore.kind),
             "station": bore.station,
             "face": match bore.face { Face::Front => "front", Face::Back => "back", Face::Edge => "edge" },
-            "x": round1(bore.local[0]),
-            "y": round1(bore.local[1]),
-            "z": round1(bore.local[2]),
+            "x": round3(bore.local[0]),
+            "y": round3(bore.local[1]),
+            "z": round3(bore.local[2]),
             "diameter": bore.dia,
             "depth": bore.depth,
-            "board_size": [round1(bore.panel[0]), round1(bore.panel[1]), round1(bore.panel[2])],
+            "board_size": [round3(bore.panel[0]), round3(bore.panel[1]), round3(bore.panel[2])],
             "mouth": [round1(bore.mouth[0]), round1(bore.mouth[1]), round1(bore.mouth[2])],
             "direction": bore.dir,
         }));
@@ -444,8 +469,19 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
         None => json!({ "format": "ledger-bores/1", "units": "mm", "holes": record }),
         Some(why) => json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "blocked": why }),
     };
-    crate::ledger_boards::set_ledger_entry(app, "bores", entry);
+    if let Err(why) = crate::ledger_boards::set_ledger_entry(app, "bores", entry) {
+        // The design still holds the list from before: say in it that there is none, so a stale one is never sent.
+        let none = json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "blocked": format!("the hole list could not be saved: {why}") });
+        let _ = crate::ledger_boards::set_ledger_entry(app, "bores", none);
+        outcome.unsaved = Some(why);
+    }
     outcome
+}
+
+/// Sizes and places in the machine list: to the micron. To a tenth, 3/4" board (19.05) read as 19.0 on one board and 19.1
+/// on the next (owner, 2026-12-22).
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
 }
 
 fn round1(v: f64) -> f64 {

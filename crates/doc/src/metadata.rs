@@ -102,13 +102,14 @@ pub const BOM_TYPE: &str = "bom_type";
 pub const MAX_KEY_BYTES: usize = 128;
 /// Longest well-known text value, in bytes.
 pub const MAX_TEXT_BYTES: usize = 4096;
-/// Largest namespaced value, as compact JSON.
-pub const MAX_VALUE_BYTES: usize = 64 * 1024;
+/// Largest namespaced value, as compact JSON. Upstream allows 64 KiB; Ledger keeps a product's hardware and hole list in
+/// one value, and a cabinet with an adjustable shelf needs about 90 (SOL-FS-OCB-3030-30, 2026-12-22).
+pub const MAX_VALUE_BYTES: usize = 1024 * 1024;
 /// Deepest nesting of a namespaced value.
 pub const MAX_VALUE_DEPTH: usize = 32;
 /// Most keys, and largest object as compact JSON, that a change may grow the metadata to.
 pub const MAX_KEYS: usize = 256;
-pub const MAX_TOTAL_BYTES: usize = 256 * 1024;
+pub const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
 /// A design's or a component's `metadata` object.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -395,8 +396,8 @@ mod tests {
         assert_eq!(m.0.len(), MAX_KEYS);
         // Each owner's refusal names its own properties.
         let refusal = |owner| m.clone().set(owner, "org.one_more", json!({})).unwrap_err().to_string();
-        assert_eq!(refusal(Design), "design properties are limited to 256 keys and 256 KiB");
-        assert_eq!(refusal(Component), "part properties are limited to 256 keys and 256 KiB");
+        assert_eq!(refusal(Design), "design properties are limited to 256 keys and 4096 KiB");
+        assert_eq!(refusal(Component), "part properties are limited to 256 keys and 4096 KiB");
         // A file written past the limits by another tool still opens and can be cut down.
         let mut big = Metadata::default();
         for i in 0..MAX_KEYS + 10 {

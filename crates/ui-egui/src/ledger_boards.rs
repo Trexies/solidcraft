@@ -95,21 +95,30 @@ pub(crate) fn ledger_meta(app: &mut SolveApp) -> serde_json::Map<String, serde_j
 }
 
 /// Set one entry under `shop.ledger`, keeping every other: the hole list beside the boards and the turned grain.
-pub(crate) fn set_ledger_entry(app: &mut SolveApp, key: &str, value: serde_json::Value) {
+pub(crate) fn set_ledger_entry(app: &mut SolveApp, key: &str, value: serde_json::Value) -> Result<(), String> {
     let mut meta = ledger_meta(app);
     meta.insert(key.to_owned(), value);
-    let _ = app.run("document.metadata.set", json!({ "values": { KEY: meta } }));
+    let done = app.run("document.metadata.set", json!({ "values": { KEY: meta } })).map(|_| ());
+    if let Err(why) = &done {
+        app.set_status(format!("Ledger's {key} could not be saved in the design: {why}"), true);
+    }
+    done
 }
 
-/// Carry the design's records across renames: a board's sheet limits and its turned grain are both kept by body name, so
-/// without this Name parts quietly dropped every board's limits and turned every turned board back.
-pub(crate) fn follow_renames(app: &mut SolveApp, renamed: &[(String, String)]) {
+/// Carry the design's records across renames - by Name parts or by hand: a board's sheet limits, its turned grain, the
+/// hardware placed on it and its holes are all kept by body name. Without this a renamed board lost its limits and its
+/// grain, and Calc Holes refused every fitting on it ("its board side is gone", SOL-FS-OCB-3030-30, 2026-12-22).
+pub(crate) fn follow_renames(app: &mut SolveApp, renamed: &[(String, String)]) -> Result<(), String> {
     let meta = ledger_meta(app);
     if meta.is_empty() {
-        return;
+        return Ok(());
     }
-    let moved = renamed_records(meta, renamed);
-    let _ = app.run("document.metadata.set", json!({ "values": { KEY: moved } }));
+    let moved = renamed_records(meta.clone(), renamed);
+    if moved == meta {
+        return Ok(());
+    }
+    // Not `app.run`: this is called from inside it, as part of the rename.
+    app.session.execute("document.metadata.set", &json!({ "values": { KEY: moved } })).map(drop).map_err(|e| e.to_string())
 }
 
 /// The records with every renamed body's entries under its new name; entries for bodies not renamed stay as they were.
@@ -132,6 +141,34 @@ fn renamed_records(mut meta: serde_json::Map<String, serde_json::Value>, renamed
         let turned: std::collections::BTreeSet<String> =
             list.iter().filter_map(serde_json::Value::as_str).map(|name| new_of(name).unwrap_or_else(|| name.to_owned())).collect();
         meta.insert(GRAIN_KEY.to_owned(), json!(turned.into_iter().collect::<Vec<_>>()));
+    }
+    // The shelves on pins or locking connectors, by name.
+    for key in [crate::ledger_pins::KEY, crate::ledger_pins::LOCK_KEY] {
+        if let Some(list) = meta.get_mut(key).and_then(serde_json::Value::as_array_mut) {
+            for shelf in list {
+                if let Some(new) = shelf.as_str().and_then(new_of) {
+                    *shelf = json!(new);
+                }
+            }
+        }
+    }
+    // The hardware placed: each fitting by its own body's name, its bores by their boards', and its key
+    // (`board|board|word|n`) by both.
+    if let Some(fittings) = meta.get(crate::ledger_hand::KEY).and_then(serde_json::Value::as_object).cloned() {
+        let mut out = serde_json::Map::new();
+        for (name, mut fitting) in fittings {
+            if let Some(key) = fitting.get("key").and_then(serde_json::Value::as_str) {
+                let key: Vec<String> = key.split('|').map(|part| new_of(part).unwrap_or_else(|| part.to_owned())).collect();
+                fitting["key"] = json!(key.join("|"));
+            }
+            for bore in fitting.get_mut("bores").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+                if let Some(new) = bore.get("board").and_then(serde_json::Value::as_str).and_then(new_of) {
+                    bore["board"] = json!(new);
+                }
+            }
+            out.insert(new_of(&name).unwrap_or(name), fitting);
+        }
+        meta.insert(crate::ledger_hand::KEY.to_owned(), serde_json::Value::Object(out));
     }
     // The hole list names each hole's board: a renamed board keeps its holes.
     if let Some(holes) = meta.get_mut("bores").and_then(|bores| bores.get_mut("holes")).and_then(serde_json::Value::as_array_mut) {
@@ -333,6 +370,16 @@ pub fn shop_hole_sizes(hardware: &[Hardware]) -> Vec<(ledger_holes::HoleKind, f6
 /// The shop's shelf pin, from Ledger's Hardware tab (the `shelf pin` row): its hole, and in its layout the shelf's
 /// clearance, the column's pitch and margin, the pins' inset and how far under the shelf they sit. What the row does not
 /// say keeps the default.
+/// Where the shop drills the cam's housing, from the board's edge (the cam row's `cam_centre_mm` in Ledger's Hardware
+/// tab, owner 2026-12-22); none: the engine's own (33).
+pub fn cam_centre() -> Option<f64> {
+    cam_centre_from(&hardware(false).0)
+}
+
+pub fn cam_centre_from(hardware: &[Hardware]) -> Option<f64> {
+    hardware.iter().find(|row| row.kind == "cam")?.params.get("cam_centre_mm").and_then(serde_json::Value::as_f64).filter(|v| *v > 0.0 && *v < 100.0)
+}
+
 pub fn pin_settings() -> crate::ledger_pins::PinSettings {
     pin_settings_from(&hardware(false).0)
 }
@@ -700,14 +747,14 @@ pub fn insert(app: &mut SolveApp, board: &Board, cut: (f64, f64)) -> Result<Stri
     let x = bench_end(app)?;
     app.run(
         "solid.box",
-        json!({
+        crate::ledger_fittings::in_mm(json!({
             "length": width,
             "width": height,
             "height": board.thickness,
             "center": [x + width / 2.0, height / 2.0, board.thickness / 2.0],
             "name": name,
             "body_name": name,
-        }),
+        })),
     )?;
     app.run("appearance.assign", json!({ "bodies": [name], "color": colour }))?;
     if board.density_g_cm3.is_some() {
@@ -1197,7 +1244,7 @@ pub fn snap_after_move(app: &mut SolveApp, command: &str, params: &serde_json::V
     if !moved.is_empty()
         && boards.len() > moved.len()
         && let Some((name, translate)) = nearest_snap(app, &boards, &moved)
-        && app.run("solid.move", json!({ "bodies": [name], "translate": translate })).is_ok()
+        && app.run("solid.move", crate::ledger_fittings::in_mm(json!({ "bodies": [name], "translate": translate }))).is_ok()
     {
         app.set_status(format!("snapped {name} flush"), false);
     }
@@ -1615,7 +1662,10 @@ fn skin_dropdown(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, tree: &Shelf
         }
         shelf_menu(ui, tree, &mut |ui, name, sizes| match sizes {
             [one] => {
-                if ui.selectable_label(false, name).on_hover_text(board_size_label(one)).clicked() {
+                let item = ui.selectable_label(false, name).on_hover_text(board_size_label(one));
+                // For the control channel's tests: each material, by name.
+                crate::scenario::publish_handle(&format!("ledger:skin:{name}"), item.rect.center());
+                if item.clicked() {
                     skin = Some(one.clone());
                     egui::Popup::close_all(ui.ctx());
                 }
@@ -1737,15 +1787,19 @@ fn resize_window(app: &mut SolveApp, ctx: &egui::Context) {
                 }
                 if pending.markers.0 || pending.markers.1 {
                     ui.add_space(6.0);
-                    let what = if pending.markers.1 { "cams, dowels and holes" } else { "cams and dowels" };
-                    ui.checkbox(&mut pending.recalc, format!("Recalculate {what} afterwards ({cams} cams, {dowels} dowels)"));
-                    if !pending.recalc {
-                        ui.label(
-                            egui::RichText::new("The ones in the design now will be in the wrong places.")
-                                .small()
-                                .color(egui::Color32::from_rgb(0xE8, 0xA3, 0x3D)),
-                        );
-                    }
+                    // Owner, 2026-12-22: the hardware placed (and moved by hand) stays; it moves with its boards.
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "The cams, dowels and pins already placed stay as they are and move with their boards. \
+                                 Anything that no longer fits is listed afterwards.",
+                            )
+                            .small()
+                            .color(t.text_dim),
+                        )
+                        .wrap(),
+                    );
+                    let _ = (cams, dowels, pending.recalc);
                 }
             }
             Err(why) => {
@@ -1765,6 +1819,7 @@ fn resize_window(app: &mut SolveApp, ctx: &egui::Context) {
     match answer {
         Some(true) => {
             let Ok(plan) = &pending.plan else { return };
+            let before = crate::ledger_hand::boxes(app);
             match crate::ledger_resize::apply(app, plan) {
                 Ok(()) => {
                     for body in &pending.bodies {
@@ -1772,19 +1827,32 @@ fn resize_window(app: &mut SolveApp, ctx: &egui::Context) {
                     }
                     skin_bodies(app, &pending.board, &pending.bodies);
                     let moved = plan.steps.len().saturating_sub(pending.bodies.len());
-                    // The joints moved with the boards: their fittings and holes are drawn again where they now are.
-                    if pending.recalc && (pending.markers.0 || pending.markers.1) {
-                        let cams = crate::ledger_cams::calc(app);
-                        let message = if pending.markers.1 { crate::ledger_cams::holes(app).message() } else { cams.message() };
-                        let warn = cams.is_warning();
+                    // The hardware already placed - by the rule or moved by hand - goes with its boards; nothing is
+                    // placed again (owner, 2026-12-22: recalculating here undid hand moves and doubled hardware).
+                    if pending.markers.0 || pending.markers.1 {
+                        let (carried, problems) = crate::ledger_hand::follow_boards(app, &before);
+                        if pending.markers.1 {
+                            // The holes drawn are redrawn from the fittings where they now stand (no fitting is added).
+                            let _ = crate::ledger_cams::holes(app);
+                        }
+                        let tail = if problems.is_empty() {
+                            format!("{carried} fittings moved with their boards; all still fit")
+                        } else {
+                            format!(
+                                "{carried} fittings moved with their boards; {} no longer fit - move them by hand: {}",
+                                problems.len(),
+                                problems.join("; ")
+                            )
+                        };
                         app.set_status(
                             format!(
-                                "{} resized to {}; {moved} {} adjusted. {message}",
+                                "{} resized to {} and skinned {}; {moved} {} adjusted. {tail}",
                                 pending.bodies.join(", "),
                                 sheet_class_label(pending.board.thickness),
+                                pending.board.material,
                                 if moved == 1 { "board" } else { "boards" }
                             ),
-                            warn,
+                            !problems.is_empty(),
                         );
                         return;
                     }
@@ -2122,7 +2190,9 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
     let unpin_width = button_width_at(ui, unpin_label, 84.0) + 2.0 * INSET;
     let unpin_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(unpin_width - 2.0 * INSET, BUTTON_HEIGHT));
     if ribbon_button_icon(ui, "clear_pins", unpin_rect, unpin_label, false, false, Some("delete"))
-        .on_hover_text("Take the selected shelves (or every shelf) off pins: the pins and their holes go, and the shelf is put back against its sides.")
+        .on_hover_text(
+            "Take the selected shelves (or every shelf) off pins: the pins and their holes go, and the shelf is put back against its sides.",
+        )
         .clicked()
     {
         let (line, warn) = crate::ledger_pins::clear(app);
@@ -2136,7 +2206,7 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
     let holes_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(holes_width - 2.0 * INSET, BUTTON_HEIGHT));
     if ribbon_button_icon(ui, "holes", holes_rect, holes_label, false, false, Some("hole")).clicked() {
         let outcome = crate::ledger_cams::holes(app);
-        app.set_status(outcome.message(), !outcome.too_thin.is_empty() || !outcome.problems.is_empty());
+        app.set_status(outcome.message(), outcome.is_warning());
     }
     crate::scenario::publish_target("ledger:holes", holes_rect);
     let mut width = width + holes_width;
@@ -2265,11 +2335,7 @@ fn pins_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str) {
         .on_hover_text("Put the selected shelves on adjustable pins or locking connectors: the clearance off each end, two at each end, and a column of holes up each side. With nothing selected, redo the shelves already on them.");
     let mut chosen = None;
     egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
-        ui.label(
-            egui::RichText::new("select the shelves first")
-                .size(Tokens::get().font_small)
-                .color(Tokens::get().text_dim),
-        );
+        ui.label(egui::RichText::new("select the shelves first").size(Tokens::get().font_small).color(Tokens::get().text_dim));
         for (kind, word) in [(crate::ledger_pins::Kind::Adjustable, "Adjustable"), (crate::ledger_pins::Kind::Locking, "Locking")] {
             let item = ui.selectable_label(false, word);
             crate::scenario::publish_handle(&format!("ledger:calc_pins:{}", word.to_lowercase()), item.rect.center());
@@ -2457,9 +2523,50 @@ mod tests {
         let moved = renamed_records(records.as_object().cloned().unwrap(), &renamed);
         assert_eq!(moved["bores"]["holes"][0]["board"], "side");
         assert_eq!(moved["bores"]["holes"][1]["board"], "top");
+        // The hardware goes with its boards too, and two boards trading names trade it.
+        let records = serde_json::json!({"adjustable_shelves": ["Part (9)"], "locking_shelves": ["top"], "fittings": {
+            "cam 1": {"key": "Part (10)|side|cam|0", "at": [1.5, 2.0, 3.0], "bores": [{"board": "side"}, {"board": "Part (10)"}, {"board": "top"}]}}});
+        let moved = renamed_records(records.as_object().cloned().unwrap(), &renamed);
+        assert_eq!(moved["adjustable_shelves"], serde_json::json!(["panel - front"]));
+        assert_eq!(moved["locking_shelves"], serde_json::json!(["top"]));
+        assert_eq!(moved["fittings"]["cam 1"], serde_json::json!({"key": "side|side (2)|cam|0", "at": [1.5, 2.0, 3.0],
+            "bores": [{"board": "side (2)"}, {"board": "side"}, {"board": "top"}]}));
         let turned = turned_in(meta.as_object().expect("an object"));
         assert!(turned.contains("Part (9)") && turned.contains("Part (10)") && turned.len() == 2);
         assert!(turned_in(&serde_json::Map::new()).is_empty());
+    }
+
+    /// SOL-FS-OCB-3030-30 (2026-12-22): a board renamed by hand keeps its hardware, in one undo step with the rename.
+    #[test]
+    fn a_board_renamed_by_hand_takes_its_hardware_along() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.run("solid.box", json!({"length": 700, "width": 700, "height": 19, "body_name": "side"})).unwrap();
+        let fittings = json!({"cam 1": {"key": "side|top|cam|0", "bores": [{"board": "side"}, {"board": "top"}]}});
+        set_ledger_entry(&mut h.app, "fittings", fittings.clone()).unwrap();
+        set_ledger_entry(&mut h.app, "adjustable_shelves", json!(["side"])).unwrap();
+        h.app.run("body.rename", json!({"body": "side", "name": " Side - Left "})).unwrap();
+        let meta = ledger_meta(&mut h.app);
+        assert_eq!(meta["fittings"]["cam 1"]["key"], "Side - Left|top|cam|0");
+        assert_eq!(meta["fittings"]["cam 1"]["bores"], json!([{"board": "Side - Left"}, {"board": "top"}]));
+        assert_eq!(meta["adjustable_shelves"], json!(["Side - Left"]));
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.app.session.model.state().bodies[0].name, "side", "one undo takes the name back");
+        assert_eq!(ledger_meta(&mut h.app)["fittings"], fittings, "and the hardware with it");
+        // A refused rename moves nothing.
+        assert!(h.app.run("body.rename", json!({"body": "nobody", "name": "X"})).is_err());
+        assert_eq!(ledger_meta(&mut h.app)["fittings"], fittings);
+    }
+
+    /// The same cabinet's hole list needed about 90 KB, over the old 64: it was refused and Calc Holes said it was saved.
+    #[test]
+    fn a_large_hole_list_is_saved_and_a_refused_one_is_reported() {
+        let mut h = crate::scenario::Harness::new();
+        let list = |bytes: usize| json!({"holes": [{"board": "x".repeat(bytes)}]});
+        set_ledger_entry(&mut h.app, "bores", list(200 * 1024)).unwrap();
+        assert_eq!(ledger_meta(&mut h.app)["bores"], list(200 * 1024));
+        assert!(set_ledger_entry(&mut h.app, "bores", list(2 * 1024 * 1024)).is_err());
+        let outcome = crate::ledger_fittings::HolesOutcome { drawn: 150, unsaved: Some("too large".into()), ..Default::default() };
+        assert!(outcome.is_warning() && outcome.message().contains("could NOT be saved"), "{}", outcome.message());
     }
 
     /// `/2` adds the folder a board is filed in; `/1` still reads, so an older Ledger keeps working.

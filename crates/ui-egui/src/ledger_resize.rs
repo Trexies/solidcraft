@@ -16,7 +16,8 @@
 use serde_json::{Value, json};
 
 /// How close two faces must be to count as touching, in mm. Imported drawings are off by hundredths.
-const TOUCH: f64 = 0.6;
+/// A shelf on pins stands 1 mm off its sides (owner, 2026-12-22) and must still follow a side that is resized.
+const TOUCH: f64 = 1.2;
 /// How much two boards must share across a face to be joined there, in mm - not just meet at a corner.
 const SHARE: f64 = 1.0;
 
@@ -222,10 +223,10 @@ pub fn apply(app: &mut crate::SolveApp, plan: &Plan) -> Result<(), String> {
         let done = match step {
             Step::Offset { body, at, distance } => app.session.execute(
                 "solid.offset_face",
-                &json!({ "faces": [at], "distance": distance, "body": body }),
+                &crate::ledger_fittings::in_mm(json!({ "faces": [at], "distance": distance, "body": body })),
             ),
             Step::Shift { body, by } => {
-                app.session.execute("solid.move", &json!({ "bodies": [body], "translate": by }))
+                app.session.execute("solid.move", &crate::ledger_fittings::in_mm(json!({ "bodies": [body], "translate": by })))
             }
         };
         if let Err(error) = done {
