@@ -359,10 +359,12 @@ pub fn open_tab(app: &mut SolveApp, session: Session) -> Result<(), String> {
     Ok(())
 }
 
-/// Is the active design an untouched new one (it can be replaced instead of opening a tab)?
+/// Is the active design an untouched new one (it can be replaced instead of opening a tab)? A new Ledger product's is
+/// not, empty as it is: it is that product's tab (owner, 2026-12-28).
 pub fn active_is_blank(app: &SolveApp) -> bool {
     let s = &app.session;
     s.path.is_none() && s.doc.features.is_empty() && s.doc.params.is_empty() && s.doc.components.is_empty() && !s.is_dirty()
+        && crate::ledger_save::claim_of(s.uid).is_none()
 }
 
 /// Show `session` (a design built or read elsewhere): in place of a blank active design,

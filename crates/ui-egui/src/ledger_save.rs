@@ -53,6 +53,51 @@ pub fn claim(app: &mut SolveApp, code: &str, name: &str) {
     }
 }
 
+/// The tab with this uid holds this product now, whichever tab is shown.
+pub fn claim_tab(uid: u64, code: &str, name: &str) {
+    if let Ok(mut map) = claims().lock() {
+        map.retain(|_, (held, _)| held != code);
+        map.insert(uid, (code.to_owned(), name.to_owned()));
+    }
+}
+
+/// An empty design to bring a product into: a tab of its own, unless the shown one is blank and nobody's. `file.new` over
+/// the control channel empties the shown tab instead, and took an unsaved product with it (owner, 2026-12-28).
+/// It is called `name` until it is claimed, so several waiting to be named can be told apart.
+pub fn new_tab(app: &mut SolveApp, name: &str) -> Result<(), String> {
+    if app.file_picker_busy() {
+        return Err("finish choosing a file first".into());
+    }
+    app.home.open = false;
+    if !crate::documents::active_is_blank(app) {
+        crate::documents::open_tab(app, solidcraft_engine::Session::default())?;
+    }
+    // The tab is blank and nobody's now, so there is nothing in it to lose.
+    app.run("file.new", json!({ "name": name })).map(|_| ())
+}
+
+fn show(app: &mut SolveApp, holds: impl Fn(&solidcraft_engine::Session) -> bool) -> bool {
+    let found = (0..app.docs.count()).find(|&i| crate::documents::session_of(app, i).is_some_and(&holds));
+    let Some(i) = found else { return false };
+    crate::documents::switch(app, i);
+    holds(&app.session)
+}
+
+/// Bring the tab holding this product to the front, as it was left. `false`: no tab holds it.
+pub fn show_product(app: &mut SolveApp, code: &str) -> bool {
+    show(app, |session| claim_of(session.uid).is_some_and(|(held, _)| held == code))
+}
+
+/// Bring the tab with this uid to the front. `false`: it is closed.
+pub fn show_tab(app: &mut SolveApp, uid: u64) -> bool {
+    show(app, |session| session.uid == uid)
+}
+
+/// Is the tab with this uid still open?
+pub fn tab_open(app: &SolveApp, uid: u64) -> bool {
+    (0..app.docs.count()).any(|i| crate::documents::session_of(app, i).is_some_and(|session| session.uid == uid))
+}
+
 /// This tab holds no product any more: it was closed, or saved elsewhere. Ledger then frees the product for everyone.
 pub(crate) fn unclaim(uid: u64) {
     if let Ok(mut map) = claims().lock() {
@@ -349,6 +394,39 @@ mod tests {
         crate::documents::close(&mut h.app, 0, true);
         assert!(!is_claimed("T-CLOSE-1"), "the last tab too");
         assert!(claim_of(h.app.session.uid).is_none(), "the blank design holds nothing");
+    }
+
+    /// Several new products open at once, none saved (owner, 2026-12-28): each in a tab of its own, an empty one too, and
+    /// each found again as it was left.
+    #[test]
+    fn new_products_open_beside_each_other() {
+        let mut h = crate::scenario::Harness::new();
+        let opened = |h: &mut crate::scenario::Harness| assert_eq!(h.call("ledger.new_tab", json!({"name": "Desk"}))["ok"], true);
+        opened(&mut h);
+        assert_eq!(h.app.docs.count(), 1, "the launch's blank design is used");
+        assert_eq!(tab_name(&h.app.session), "Desk");
+        assert!(!h.app.session.is_dirty(), "and nothing in it to save");
+        h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "first"})).unwrap();
+        let first = h.app.session.uid;
+        opened(&mut h);
+        assert_eq!(h.app.docs.count(), 2, "an imported drawing not named yet keeps its tab");
+        assert!(h.app.session.doc.features.is_empty());
+        claim(&mut h.app, "T-MANY-2", "Two");
+        opened(&mut h);
+        assert_eq!(h.app.docs.count(), 3, "so does a new product with nothing in it");
+        claim_tab(first, "T-MANY-1", "One");
+        assert!(claim_of(h.app.session.uid).is_none(), "named by its tab, not the one in front");
+        assert!(show_product(&mut h.app, "T-MANY-1"));
+        assert_eq!(h.app.session.uid, first);
+        assert!(h.app.session.is_dirty() && !h.app.session.doc.features.is_empty(), "its work is still there");
+        assert!(show_product(&mut h.app, "T-MANY-2") && !show_product(&mut h.app, "T-MANY-9"));
+        assert!(show_tab(&mut h.app, first) && tab_open(&h.app, first));
+        let at = h.app.docs.active;
+        crate::documents::close(&mut h.app, at, true);
+        assert!(!tab_open(&h.app, first) && !show_tab(&mut h.app, first));
+        if let Ok(mut map) = claims().lock() {
+            map.retain(|_, (code, _)| !code.starts_with("T-MANY-"));
+        }
     }
 
     #[test]

@@ -587,9 +587,16 @@ fn dispatch(app: &mut SolveApp, ctx: &egui::Context, method: &str, p: &Value) ->
             let Some(code) = s("code") else { return err("code is required") };
             let name = s("name").unwrap_or(code).to_owned();
             let code = code.to_owned();
-            crate::ledger_save::claim(app, &code, &name);
-            ok(json!({"claimed": code, "uid": app.session.uid}))
+            // `uid`: that tab, though another may have come to the front since.
+            let uid = p.get("uid").and_then(Value::as_u64).unwrap_or(app.session.uid);
+            crate::ledger_save::claim_tab(uid, &code, &name);
+            ok(json!({"claimed": code, "uid": uid}))
         }
+        // An empty design for a product Ledger is about to bring in, beside the ones already open.
+        "ledger.new_tab" => match crate::ledger_save::new_tab(app, s("name").unwrap_or("Untitled")) {
+            Ok(()) => ok(json!({"uid": app.session.uid})),
+            Err(e) => err(e),
+        },
         "ui.home" => {
             match p.get("open").and_then(Value::as_bool) {
                 Some(true) => {
