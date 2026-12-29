@@ -365,7 +365,7 @@ impl HolesOutcome {
         let sizes: Vec<String> = self.by_size.iter().map(|(dia, depth, n)| format!("{n} at {dia} mm x {depth} deep")).collect();
         let mut line = format!("{} {}", self.drawn, if self.drawn == 1 { "hole" } else { "holes" });
         if self.cutouts > 0 {
-            line.push_str(&format!(" and {} rectangular {}", self.cutouts, if self.cutouts == 1 { "cutout" } else { "cutouts" }));
+            line.push_str(&format!(" and {} {}", self.cutouts, if self.cutouts == 1 { "cutout" } else { "cutouts" }));
         }
         line.push_str(&format!(" in {} {}", self.boards, if self.boards == 1 { "board" } else { "boards" }));
         if !sizes.is_empty() {
@@ -459,12 +459,22 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], pockets: &[crate::ledger_
         let proud = |k: usize, side: f64| if pocket.out[k] * side > 0.5 { 0.3 } else { 0.0 };
         let lo = [0, 1, 2].map(|k| pocket.lo[k] - proud(k, -1.0));
         let hi = [0, 1, 2].map(|k| pocket.hi[k] + proud(k, 1.0));
-        let made = app.session.execute(
-            "solid.box",
-            &in_mm(
-                json!({ "corner": lo, "length": hi[0] - lo[0], "width": hi[1] - lo[1], "height": hi[2] - lo[2], "name": name, "body_name": name }),
-            ),
-        );
+        let made = if pocket.round {
+            let thick = (0..3).find(|k| pocket.out[*k].abs() > 0.5).unwrap_or(2);
+            let base = [0, 1, 2].map(|k| if k == thick { lo[k] } else { (lo[k] + hi[k]) / 2.0 });
+            let axis = [0, 1, 2].map(|k| if k == thick { 1.0 } else { 0.0 });
+            app.session.execute(
+                "solid.cylinder",
+                &in_mm(json!({ "base": base, "axis": axis, "diameter": pocket.sides[0], "height": hi[thick] - lo[thick], "name": name, "body_name": name })),
+            )
+        } else {
+            app.session.execute(
+                "solid.box",
+                &in_mm(
+                    json!({ "corner": lo, "length": hi[0] - lo[0], "width": hi[1] - lo[1], "height": hi[2] - lo[2], "name": name, "body_name": name }),
+                ),
+            )
+        };
         let Ok(made) = made else {
             outcome.refused += 1;
             continue;
@@ -484,6 +494,7 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], pockets: &[crate::ledger_
             "height": round3(pocket.sides[1]),
             "depth": round3(pocket.depth),
             "through": pocket.through,
+            "round": pocket.round,
             "board_size": pocket.panel.map(round3),
             // Where it is on the board as modelled: what the router's file is made from, beside the board's own outline.
             "from": ([0, 1, 2].map(|k| round3(pocket.lo[k] - pocket.board_lo[k]))),

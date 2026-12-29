@@ -29,7 +29,9 @@ pub struct Cutter {
     pub diameter: f64,
     pub from: [f64; 3],
     pub to: [f64; 3],
-    /// A rectangular cut's sides along the hardware's X and Y; its line then runs along Z. `None` for a round hole.
+    /// A rectangular cut's sides along the hardware's X and Y; its line then runs along Z. `None` for a hole drilled
+    /// along the line. With a `diameter` too it is a round cutout (a grommet): a circle, but cut as a rectangle is - right
+    /// through the one board it stands on, however thick.
     pub across: Option<[f64; 2]>,
 }
 
@@ -487,6 +489,8 @@ pub struct Pocket {
     /// Its corner nearest the board's own corner, and its sides, in the frame the holes are listed in.
     pub local: [f64; 2],
     pub sides: [f64; 2],
+    /// A circle that wide, not a rectangle.
+    pub round: bool,
     /// The board's sides in that frame, and its box in the world.
     pub panel: [f64; 3],
     pub board_lo: [f64; 3],
@@ -520,7 +524,10 @@ pub(crate) fn pockets(placed: &[Placed], designed: &[Designed], bodies: &[Box3],
         let Some(t) = stands(piece, &native, bodies) else { continue };
         let t = &t;
         let axis = |i: usize| [t[i][0], t[i][1], t[i][2]];
-        let (Some(_), Some(_), Some(thick)) = (along(axis(0)), along(axis(1)), along(axis(2))) else {
+        // A round cutout may be turned any way on the board; a rectangle lies square to it.
+        let round = cutters.iter().all(|cutter| cutter.diameter > 0.0);
+        let square = round || (along(axis(0)).is_some() && along(axis(1)).is_some());
+        let (true, Some(thick)) = (square, along(axis(2))) else {
             problems.push(format!("{}: turn it square to the board (quarter turns)", piece.occurrence));
             continue;
         };
@@ -554,6 +561,12 @@ pub(crate) fn pockets(placed: &[Placed], designed: &[Designed], bodies: &[Box3],
             let (a, b) = (corner(-1.0, cutter.from), corner(1.0, cutter.to));
             let mut lo = [0, 1, 2].map(|k| a[k].min(b[k]));
             let mut hi = [0, 1, 2].map(|k| a[k].max(b[k]));
+            if cutter.diameter > 0.0 {
+                let middle = apply(t, cutter.from);
+                for k in (0..3).filter(|k| *k != thick) {
+                    (lo[k], hi[k]) = (middle[k] - cutter.diameter / 2.0, middle[k] + cutter.diameter / 2.0);
+                }
+            }
             // From the face it opens on to where the cutter ends, or the board does.
             if up {
                 (lo[thick], hi[thick]) = (lo[thick].max(board.lo[thick]), board.hi[thick]);
@@ -584,6 +597,7 @@ pub(crate) fn pockets(placed: &[Placed], designed: &[Designed], bodies: &[Box3],
                 face: if front { ledger_holes::Face::Front } else { ledger_holes::Face::Back },
                 local: [p[0].min(q[0]) + panel.width / 2.0, p[1].min(q[1]) + panel.height / 2.0],
                 sides: [(p[0] - q[0]).abs(), (p[1] - q[1]).abs()],
+                round: cutter.diameter > 0.0,
                 panel: [panel.width, panel.height, panel.thickness],
                 board_lo: board.lo,
                 board_hi: board.hi,
@@ -795,6 +809,28 @@ mod tests {
             file: "hardware/HW-20-v1.solidcraft".into(),
             cutters: vec![cut("cut pocket 1", 0.0, 247.65, 60.0), cut("cut pocket 2", -end, 13.6, 8.89), cut("cut pocket 3", end, 13.6, 8.89)],
             history: BTreeMap::new(),
+        }
+    }
+
+    /// A grommet (owner, 2026-12-29): a round 2.3886 in hole right through the top, whichever way its notch is turned.
+    #[test]
+    fn a_grommet_cuts_a_round_hole_through_its_own_board() {
+        let desk = [board("top", [0.0, 0.0, 736.6], [1500.0, 750.0, 762.0]), board("leg", [700.0, 100.0, 0.0], [719.0, 700.0, 736.6])];
+        let panels = crate::ledger_cams::panels_from(&desk, None);
+        let dia = 60.6704;
+        let mut grommet = module();
+        grommet.cutters =
+            vec![Cutter { name: "cut round pocket 1".into(), diameter: dia, from: [0.0, 0.0, -60.0], to: [0.0, 0.0, 5.0], across: Some([dia, dia]) }];
+        let (s, c) = 0.6_f64.sin_cos();
+        for t in [at([700.0, 600.0, 762.0]), [[c, s, 0.0, 0.0], [-s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [700.0, 600.0, 762.0, 1.0]]] {
+            let piece = Placed { occurrence: "Grommet:1".into(), id: 20, version: 1, bodies: Vec::new(), transform: t };
+            let (found, problems) = pockets(std::slice::from_ref(&piece), std::slice::from_ref(&grommet), &desk, &panels);
+            assert!(problems.is_empty() && found.len() == 1, "{problems:?}");
+            let p = &found[0];
+            assert!(p.round && p.through && p.board == "top" && (p.depth - 25.4).abs() < 1e-9);
+            assert!((p.sides[0] - dia).abs() < 1e-9 && (p.lo[0] - (700.0 - dia / 2.0)).abs() < 1e-9 && (p.hi[1] - (600.0 + dia / 2.0)).abs() < 1e-9);
+            // Not drilled a second time as a plain round hole.
+            assert!(holes(&[piece], std::slice::from_ref(&grommet), &desk, &panels).0.is_empty());
         }
     }
 
