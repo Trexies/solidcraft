@@ -768,6 +768,8 @@ pub fn holes(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcome 
     crate::ledger_hand::as_one_step(app, "Calc Holes", |app| {
         // A shelf on pins is never drilled for a cam or dowel (owner, 2026-12-22).
         crate::ledger_pins::purge_shelf_hardware(app);
+        // Hardware placed before its cutters were left out of the product.
+        crate::ledger_designed::take_cutters_out(app);
         holes_inner(app)
     })
 }

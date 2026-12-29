@@ -615,6 +615,38 @@ pub(crate) fn clashes(pockets: &[Pocket], bores: &[Bore]) -> Vec<String> {
 /// Put the newest version of `piece` into the design as a linked part, on top of the selected board (at its centre) or
 /// at the origin. Refused inside a hardware design itself.
 pub fn insert(app: &mut crate::SolveApp, piece: &Designed) -> Result<String, String> {
+    crate::ledger_hand::as_one_step(app, "Add hardware", |app| insert_inner(app, piece))
+}
+
+/// A cutter's body among a placed piece's: `cut pocket 1`, or `cut pocket 1 (2)` where the name was taken.
+fn is_cutter(body: &str, cutters: &[Cutter]) -> bool {
+    let plain = body.rsplit_once(" (").filter(|(_, n)| n.trim_end_matches(')').parse::<u32>().is_ok()).map(|(base, _)| base);
+    cutters.iter().any(|cutter| cutter.name == body || Some(cutter.name.as_str()) == plain)
+}
+
+/// Take the cutters' bodies out of the product (owner, 2026-12-29): they are only the shape of the hole, which Calc Holes
+/// works out from the hardware's own file and draws itself. Hardware that is nothing but its cutters keeps them, or there
+/// would be nothing left to see or move.
+pub fn take_cutters_out(app: &mut crate::SolveApp) {
+    let placed = placed(&mut app.session);
+    if placed.is_empty() {
+        return;
+    }
+    let designed = list();
+    let mut out: Vec<String> = Vec::new();
+    for piece in &placed {
+        let Some(cutters) = designed.iter().find(|d| d.id == piece.id).and_then(|d| d.cutters_of(piece.version)) else { continue };
+        let found: Vec<&String> = piece.bodies.iter().filter(|body| is_cutter(body, cutters)).collect();
+        if found.len() < piece.bodies.len() {
+            out.extend(found.into_iter().cloned());
+        }
+    }
+    if !out.is_empty() {
+        let _ = app.session.execute("solid.remove", &json!({ "bodies": out }));
+    }
+}
+
+fn insert_inner(app: &mut crate::SolveApp, piece: &Designed) -> Result<String, String> {
     if crate::ledger_save::tab_name(&app.session).starts_with("HW-") {
         return Err("this tab is a hardware design - add hardware to a product".to_owned());
     }
@@ -644,6 +676,7 @@ pub fn insert(app: &mut crate::SolveApp, piece: &Designed) -> Result<String, Str
         .collect();
     let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") }).find(|name| !taken.contains(name)).unwrap_or(base);
     app.run("component.insert_design", json!({ "path": path.to_string_lossy(), "name": name, "translate": at }))?;
+    take_cutters_out(app);
     // The board it was set on stays unselected: a selection narrows Calc Holes to the boards picked.
     let _ = app.run("select.clear", json!({}));
     refresh(app);
@@ -763,6 +796,13 @@ mod tests {
             cutters: vec![cut("cut pocket 1", 0.0, 247.65, 60.0), cut("cut pocket 2", -end, 13.6, 8.89), cut("cut pocket 3", end, 13.6, 8.89)],
             history: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn only_the_cutters_bodies_are_taken_out() {
+        let cutters = module().cutters;
+        assert!(is_cutter("cut pocket 1", &cutters) && is_cutter("cut pocket 2 (3)", &cutters));
+        assert!(!is_cutter("Module Plate", &cutters) && !is_cutter("Outlet 1 slot 1", &cutters) && !is_cutter("cut pocket 9", &cutters));
     }
 
     #[test]

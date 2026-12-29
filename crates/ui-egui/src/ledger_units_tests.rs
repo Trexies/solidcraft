@@ -178,6 +178,7 @@ fn a_module_by_hand() {
         pick(&mut h.app, board);
         println!("{}", crate::ledger_designed::insert(&mut h.app, &piece).unwrap());
         let placed = crate::ledger_designed::placed(&mut h.app.session);
+        assert!(!placed[0].bodies.is_empty() && placed[0].bodies.iter().all(|body| !body.starts_with("cut")), "{:?}", placed[0].bodies);
         let by = [dx.parse::<f64>().unwrap(), dy.parse::<f64>().unwrap(), 0.0];
         if by != [0.0; 3] {
             h.app.run("solid.move", json!({"bodies": placed[0].bodies, "translate": by.map(mm)})).unwrap();
