@@ -2,7 +2,8 @@
 //!
 //! An admin models a clamp, a bracket at its real size; each hole it drills is a **cutter**, a cylinder named "cut …".
 //! Ledger keeps every changed save as a version (`hardware/HW-<id>-v<N>.solidcraft`) and publishes the newest with its
-//! cutters, and every older version's cutters, in `hardware.json`.
+//! cutters, and every older version's cutters, in `hardware.json`. A box named "cut pocket …" cuts a rectangle instead
+//! (the pop-up electrical module, owner 2026-12-29): down the hardware's own Z, into the one board it stands on.
 //!
 //! Here: `Add ▾` inserts the newest version as a linked part, set on the selected board; a placement is any component
 //! whose linked file is one of those versions. Calc Holes drills each placement's cutters, in the version the placement
@@ -13,10 +14,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::ledger_fittings::Bore;
 use crate::ledger_cams::Box3;
+use crate::ledger_fittings::Bore;
 
 /// Overlap below this (mm) is a touch, not a hole.
 const TOUCH: f64 = 0.05;
@@ -28,6 +29,8 @@ pub struct Cutter {
     pub diameter: f64,
     pub from: [f64; 3],
     pub to: [f64; 3],
+    /// A rectangular cut's sides along the hardware's X and Y; its line then runs along Z. `None` for a round hole.
+    pub across: Option<[f64; 2]>,
 }
 
 /// A piece of hardware as Ledger published it: its newest version, and the cutters of every version.
@@ -68,6 +71,7 @@ fn cutters_from(value: &Value) -> Vec<Cutter> {
                         diameter: cut.get("diameter")?.as_f64()?,
                         from: point(cut.get("from")?)?,
                         to: point(cut.get("to")?)?,
+                        across: cut.get("across").and_then(Value::as_array).and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?])),
                     })
                 })
                 .collect()
@@ -217,6 +221,115 @@ fn apply(transform: &[[f64; 4]; 4], p: [f64; 3]) -> [f64; 3] {
     out
 }
 
+/// A design file's bodies where they were modelled, kept once read: a version's file never changes.
+static MODELLED: Mutex<BTreeMap<String, Vec<Box3>>> = Mutex::new(BTreeMap::new());
+
+fn modelled(piece: &Placed, cutters: &[Cutter]) -> Vec<Box3> {
+    let key = format!("hardware/HW-{}-v{}.solidcraft", piece.id, piece.version);
+    if let Some(found) = MODELLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&key) {
+        return found.clone();
+    }
+    let path = crate::ledger_boards::file().with_file_name("hardware").join(format!("HW-{}-v{}.solidcraft", piece.id, piece.version));
+    if path.is_file() {
+        let mut session = solidcraft_engine::Session::default();
+        if session.execute("doc.open", &json!({ "path": path.to_string_lossy() })).is_ok()
+            && let Ok(measured) = session.execute("inspect.measure", &json!({}))
+        {
+            let bodies = crate::ledger_cams::boxes(&measured);
+            MODELLED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key, bodies.clone());
+            return bodies;
+        }
+    }
+    // Not on this PC: its cutters, which Ledger published, still say where it stands.
+    cutters
+        .iter()
+        .map(|cutter| {
+            let line = [0, 1, 2].map(|k| (cutter.to[k] - cutter.from[k]).abs());
+            let r = |k: usize| match cutter.across {
+                Some(across) => {
+                    if k < 2 {
+                        across[k] / 2.0
+                    } else {
+                        0.0
+                    }
+                }
+                None => {
+                    if line[k] > 0.01 {
+                        0.0
+                    } else {
+                        cutter.diameter / 2.0
+                    }
+                }
+            };
+            Box3 {
+                name: cutter.name.clone(),
+                lo: [0, 1, 2].map(|k| cutter.from[k].min(cutter.to[k]) - r(k)),
+                hi: [0, 1, 2].map(|k| cutter.from[k].max(cutter.to[k]) + r(k)),
+            }
+        })
+        .collect()
+}
+
+/// Every way to turn by quarters, none first.
+fn quarter_turns() -> Vec<[[f64; 3]; 3]> {
+    let mut out = Vec::new();
+    for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1], [0, 2, 1], [2, 1, 0], [1, 0, 2]] {
+        for signs in 0..8 {
+            let mut m = [[0.0; 3]; 3];
+            for (row, axis) in order.iter().enumerate() {
+                m[row][*axis] = if signs >> row & 1 == 1 { -1.0 } else { 1.0 };
+            }
+            let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+            if det > 0.0 {
+                out.push(m);
+            }
+        }
+    }
+    out
+}
+
+/// Where the piece really stands. Move on its bodies (a click in the view, then M) shifts them and leaves the component's own
+/// transform behind, so the holes were cut where it used to be; the bodies are what the person sees. `None` when no one move
+/// puts every body where it is: part of it was moved alone, or it was turned by an odd angle.
+fn stands(piece: &Placed, native: &[Box3], bodies: &[Box3]) -> Option<[[f64; 4]; 4]> {
+    let plain = |name: &str| name.rsplit_once(" (").filter(|(_, n)| n.trim_end_matches(')').parse::<u32>().is_ok()).map(|(base, _)| base.to_owned());
+    let pairs: Vec<(&Box3, &Box3)> = piece
+        .bodies
+        .iter()
+        .filter_map(|name| {
+            let body = bodies.iter().find(|b| b.name == *name)?;
+            let was = native.iter().find(|n| n.name == *name).or_else(|| native.iter().find(|n| Some(&n.name) == plain(name).as_ref()))?;
+            Some((was, body))
+        })
+        .collect();
+    let Some((first, stood)) = pairs.first() else { return Some(piece.transform) };
+    let t = &piece.transform;
+    let square = (0..3).all(|i| along([t[i][0], t[i][1], t[i][2]]).is_some());
+    quarter_turns().into_iter().find_map(|turn| {
+        let mut to = [[0.0; 4]; 4];
+        to[3][3] = 1.0;
+        for i in 0..3 {
+            for j in 0..3 {
+                to[i][j] = (0..3).map(|k| t[i][k] * turn[k][j]).sum();
+            }
+        }
+        // The component's own place when it fits, else wherever the first body went.
+        let (at, now) = (apply(&to, centre(first)), centre(stood));
+        for j in 0..3 {
+            to[3][j] = now[j] - at[j];
+        }
+        let fits = pairs.iter().all(|(was, body)| {
+            let (at, now) = (apply(&to, centre(was)), centre(body));
+            (0..3).all(|j| {
+                let long: f64 = (0..3).map(|i| to[i][j].abs() * (was.hi[i] - was.lo[i])).sum();
+                (at[j] - now[j]).abs() < 0.05 && (!square || (long - (body.hi[j] - body.lo[j])).abs() < 0.05)
+            })
+        });
+        fits.then_some(to)
+    })
+}
+
 /// The share of the line a → b inside the box, as fractions of it.
 fn clip(a: [f64; 3], b: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<(f64, f64)> {
     let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
@@ -297,9 +410,7 @@ fn centre(b: &Box3) -> [f64; 3] {
 /// The holes every placed piece of designed hardware drills on the engine's boards (`panels`), and what is wrong with
 /// any piece: a version Ledger has no cuts for, a cutter touching no board, a 1/2" board.
 pub(crate) fn holes(placed: &[Placed], designed: &[Designed], bodies: &[Box3], panels: &[ledger_holes::Panel]) -> (Vec<Bore>, Vec<String>) {
-    let hardware: BTreeSet<&str> = placed.iter().flat_map(|p| p.bodies.iter().map(String::as_str)).collect();
-    let boards: Vec<Box3> =
-        bodies.iter().filter(|b| !hardware.contains(b.name.as_str()) && !crate::ledger_cams::stays_solid(&b.name)).map(|b| Box3 { name: b.name.clone(), lo: b.lo, hi: b.hi }).collect();
+    let boards = boards_among(placed, bodies);
     let mut bores = Vec::new();
     let mut problems = Vec::new();
     for piece in placed {
@@ -307,18 +418,25 @@ pub(crate) fn holes(placed: &[Placed], designed: &[Designed], bodies: &[Box3], p
             problems.push(format!("{}: Ledger has no cuts for version {} of this hardware", piece.occurrence, piece.version));
             continue;
         };
+        let Some(transform) = stands(piece, &modelled(piece, cutters), bodies) else {
+            problems.push(format!(
+                "{}: part of it was moved on its own, or it is turned at an angle - undo that, or delete it and add it again",
+                piece.occurrence
+            ));
+            continue;
+        };
         // The hardware's own body, to tell which end of each cutter is the hardware's.
         let solid: Vec<[f64; 3]> =
             bodies.iter().filter(|b| piece.bodies.contains(&b.name) && !b.name.to_lowercase().starts_with("cut")).map(centre).collect();
         let anchor = if solid.is_empty() {
-            [piece.transform[3][0], piece.transform[3][1], piece.transform[3][2]]
+            [transform[3][0], transform[3][1], transform[3][2]]
         } else {
             let n = solid.len() as f64;
             [0, 1, 2].map(|i| solid.iter().map(|c| c[i]).sum::<f64>() / n)
         };
         let mut drilled = 0;
-        for cutter in cutters {
-            let (a, b) = (apply(&piece.transform, cutter.from), apply(&piece.transform, cutter.to));
+        for cutter in cutters.iter().filter(|cutter| cutter.across.is_none()) {
+            let (a, b) = (apply(&transform, cutter.from), apply(&transform, cutter.to));
             let (near, far) = if distance(a, anchor) <= distance(b, anchor) { (a, b) } else { (b, a) };
             let found = cuts(near, far, &boards);
             if found.is_empty() {
@@ -343,6 +461,155 @@ pub(crate) fn holes(placed: &[Placed], designed: &[Designed], bodies: &[Box3], p
         let _ = drilled;
     }
     (bores, problems)
+}
+
+/// The bodies that are boards: not hardware, not a marker.
+fn boards_among(placed: &[Placed], bodies: &[Box3]) -> Vec<Box3> {
+    let hardware: BTreeSet<&str> = placed.iter().flat_map(|p| p.bodies.iter().map(String::as_str)).collect();
+    bodies.iter().filter(|b| !hardware.contains(b.name.as_str()) && !crate::ledger_cams::stays_solid(&b.name)).cloned().collect()
+}
+
+/// One rectangle cut into a board, square to its sides.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pocket {
+    pub board: String,
+    /// The placed piece it is for, as the tree names it.
+    pub hardware: String,
+    pub name: String,
+    /// The cut itself, in the world: inside the board, from the face it opens on.
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+    /// Out of the board, toward the hardware.
+    pub out: [f64; 3],
+    pub depth: f64,
+    pub through: bool,
+    pub face: ledger_holes::Face,
+    /// Its corner nearest the board's own corner, and its sides, in the frame the holes are listed in.
+    pub local: [f64; 2],
+    pub sides: [f64; 2],
+    /// The board's sides in that frame, and its box in the world.
+    pub panel: [f64; 3],
+    pub board_lo: [f64; 3],
+    pub board_hi: [f64; 3],
+}
+
+/// How far the hardware's own zero may stand off the face of the board it is in, mm.
+const ON_FACE: f64 = 10.0;
+/// Board left round a rectangle, mm: nearer an edge than this and the strip breaks out.
+const RIM: f64 = 10.0;
+
+/// The world axis `dir` lies along, or `None` when it is at an angle.
+fn along(dir: [f64; 3]) -> Option<usize> {
+    (0..3).find(|i| dir[*i].abs() > 0.99999)
+}
+
+/// The rectangles every placed piece cuts, and what is wrong with any. Unlike a round cutter, one cuts only the board the
+/// piece stands on: the module's hole goes right through that board however thick, and never into a leg under it.
+pub(crate) fn pockets(placed: &[Placed], designed: &[Designed], bodies: &[Box3], panels: &[ledger_holes::Panel]) -> (Vec<Pocket>, Vec<String>) {
+    let boards = boards_among(placed, bodies);
+    let (mut found, mut problems) = (Vec::new(), Vec::new());
+    for piece in placed {
+        // A version with no cuts is said by `holes`.
+        let cutters = designed.iter().find(|d| d.id == piece.id).and_then(|d| d.cutters_of(piece.version)).unwrap_or_default();
+        let native = modelled(piece, cutters);
+        let cutters: Vec<&Cutter> = cutters.iter().filter(|cutter| cutter.across.is_some()).collect();
+        if cutters.is_empty() {
+            continue;
+        }
+        // Said by `holes`.
+        let Some(t) = stands(piece, &native, bodies) else { continue };
+        let t = &t;
+        let axis = |i: usize| [t[i][0], t[i][1], t[i][2]];
+        let (Some(_), Some(_), Some(thick)) = (along(axis(0)), along(axis(1)), along(axis(2))) else {
+            problems.push(format!("{}: turn it square to the board (quarter turns)", piece.occurrence));
+            continue;
+        };
+        let (out, zero) = (axis(2), [t[3][0], t[3][1], t[3][2]]);
+        let up = out[thick] > 0.0;
+        let face_of = |b: &Box3| if up { b.hi[thick] } else { b.lo[thick] };
+        let board = boards
+            .iter()
+            .filter(|b| (0..3).all(|k| k == thick || (zero[k] > b.lo[k] && zero[k] < b.hi[k])) && (face_of(b) - zero[thick]).abs() <= ON_FACE)
+            .min_by(|a, b| (face_of(a) - zero[thick]).abs().total_cmp(&(face_of(b) - zero[thick]).abs()));
+        let Some(board) = board else {
+            problems.push(format!("{}: it is not on a board's face", piece.occurrence));
+            continue;
+        };
+        let size = [0, 1, 2].map(|k| board.hi[k] - board.lo[k]);
+        if (0..3).any(|k| size[k] < size[thick]) {
+            problems.push(format!("{}: it is in the edge of {}, not its face", piece.occurrence, board.name));
+            continue;
+        }
+        if size[thick] < ledger_holes::rules::MIN_HARDWARE_THICKNESS {
+            problems.push(format!("{}: {} is 1/2\" board - no hardware", piece.occurrence, board.name));
+            continue;
+        }
+        let Some(panel) = panels.iter().find(|p| p.name == board.name) else {
+            problems.push(format!("{}: {} is not a board the hole rules can read", piece.occurrence, board.name));
+            continue;
+        };
+        for cutter in cutters {
+            let Some(across) = cutter.across else { continue };
+            let corner = |s: f64, end: [f64; 3]| apply(t, [end[0] + s * across[0] / 2.0, end[1] + s * across[1] / 2.0, end[2]]);
+            let (a, b) = (corner(-1.0, cutter.from), corner(1.0, cutter.to));
+            let mut lo = [0, 1, 2].map(|k| a[k].min(b[k]));
+            let mut hi = [0, 1, 2].map(|k| a[k].max(b[k]));
+            // From the face it opens on to where the cutter ends, or the board does.
+            if up {
+                (lo[thick], hi[thick]) = (lo[thick].max(board.lo[thick]), board.hi[thick]);
+            } else {
+                (lo[thick], hi[thick]) = (board.lo[thick], hi[thick].min(board.hi[thick]));
+            }
+            let depth = hi[thick] - lo[thick];
+            if depth < TOUCH {
+                problems.push(format!("{} {}: touches no board", piece.occurrence, cutter.name));
+                continue;
+            }
+            if (0..3).any(|k| k != thick && (lo[k] < board.lo[k] + RIM || hi[k] > board.hi[k] - RIM)) {
+                problems.push(format!("{} {}: less than {RIM:.0} mm from the edge of {}", piece.occurrence, cutter.name, board.name));
+                continue;
+            }
+            let (p, q) = (panel.frame.to_local(lo), panel.frame.to_local(hi));
+            let z = panel.frame.z;
+            let front = out[0] * z[0] + out[1] * z[1] + out[2] * z[2] > 0.0;
+            found.push(Pocket {
+                board: board.name.clone(),
+                hardware: piece.occurrence.clone(),
+                name: cutter.name.clone(),
+                lo,
+                hi,
+                out,
+                depth,
+                through: depth > size[thick] - TOUCH,
+                face: if front { ledger_holes::Face::Front } else { ledger_holes::Face::Back },
+                local: [p[0].min(q[0]) + panel.width / 2.0, p[1].min(q[1]) + panel.height / 2.0],
+                sides: [(p[0] - q[0]).abs(), (p[1] - q[1]).abs()],
+                panel: [panel.width, panel.height, panel.thickness],
+                board_lo: board.lo,
+                board_hi: board.hi,
+            });
+        }
+    }
+    (found, problems)
+}
+
+/// Every hole a rectangle runs into.
+pub(crate) fn clashes(pockets: &[Pocket], bores: &[Bore]) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for pocket in pockets {
+        for bore in bores.iter().filter(|bore| bore.board == pocket.board) {
+            let r = bore.dia / 2.0;
+            let hit = (0..3).all(|k| {
+                let (a, b) = (bore.mouth[k], bore.mouth[k] + bore.dir[k] * bore.depth);
+                let side = if bore.dir[k].abs() > 0.9 { 0.0 } else { r };
+                (a.max(b) + side).min(pocket.hi[k]) - (a.min(b) - side).max(pocket.lo[k]) > TOUCH
+            });
+            if hit {
+                out.insert(format!("{}: its cutout runs into a hole in {}", pocket.hardware, pocket.board));
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// Put the newest version of `piece` into the design as a linked part, on top of the selected board (at its centre) or
@@ -375,10 +642,7 @@ pub fn insert(app: &mut crate::SolveApp, piece: &Designed) -> Result<String, Str
         .iter()
         .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_owned))
         .collect();
-    let name = (1..)
-        .map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") })
-        .find(|name| !taken.contains(name))
-        .unwrap_or(base);
+    let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") }).find(|name| !taken.contains(name)).unwrap_or(base);
     app.run("component.insert_design", json!({ "path": path.to_string_lossy(), "name": name, "translate": at }))?;
     // The board it was set on stays unselected: a selection narrows Calc Holes to the boards picked.
     let _ = app.run("select.clear", json!({}));
@@ -404,7 +668,7 @@ mod tests {
     }
 
     fn clamp(version: u32, diameter: f64) -> Designed {
-        let cut = |name: &str, x: f64| Cutter { name: name.into(), diameter, from: [x, 10.0, -12.0], to: [x, 10.0, 0.0] };
+        let cut = |name: &str, x: f64| Cutter { name: name.into(), diameter, from: [x, 10.0, -12.0], to: [x, 10.0, 0.0], across: None };
         Designed {
             id: 8,
             name: "Test clamp".into(),
@@ -478,6 +742,85 @@ mod tests {
         let t = [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [120.0, 100.0, 19.0, 1.0]];
         let mouths: Vec<[f64; 3]> = piece.cutters.iter().map(|c| cuts(apply(&t, c.to), apply(&t, c.from), &product())[0].mouth).collect();
         assert_eq!(mouths, [[110.0, 110.0, 19.0], [110.0, 130.0, 19.0]]);
+    }
+
+    /// The pop-up electrical module (owner, 2026-12-29): 9-3/4 x 4-5/16 in right through, and a ledge 13.6 mm long and
+    /// 0.35 in deep outside each short end.
+    fn module() -> Designed {
+        let cut = |name: &str, x: f64, long: f64, deep: f64| Cutter {
+            name: name.into(),
+            diameter: 0.0,
+            from: [x, 0.0, -deep],
+            to: [x, 0.0, 5.0],
+            across: Some([long, 109.5375]),
+        };
+        let end = (247.65 + 13.6) / 2.0;
+        Designed {
+            id: 20,
+            name: "Pop-up".into(),
+            version: 1,
+            file: "hardware/HW-20-v1.solidcraft".into(),
+            cutters: vec![cut("cut pocket 1", 0.0, 247.65, 60.0), cut("cut pocket 2", -end, 13.6, 8.89), cut("cut pocket 3", end, 13.6, 8.89)],
+            history: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_module_cuts_its_hole_and_its_ledges_in_the_board_it_is_in() {
+        // A leg stands right under it: the module's hole is in the top alone.
+        let desk = [board("top", [0.0, 0.0, 736.6], [1500.0, 750.0, 762.0]), board("leg", [700.0, 100.0, 0.0], [719.0, 700.0, 736.6])];
+        let panels = crate::ledger_cams::panels_from(&desk, None);
+        let place = |t: [[f64; 4]; 4]| Placed { occurrence: "Pop-up:1".into(), id: 20, version: 1, bodies: Vec::new(), transform: t };
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
+        let (found, problems) = pockets(&[place(at([700.0, 600.0, 762.0]))], &[module()], &desk, &panels);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(found.iter().map(|p| (p.board.as_str(), p.through)).collect::<Vec<_>>(), [("top", true), ("top", false), ("top", false)]);
+        assert!(near(found[0].lo, [576.175, 545.23125, 736.6]) && near(found[0].hi, [823.825, 654.76875, 762.0]), "{:?}", found[0]);
+        assert!(near(found[1].lo, [562.575, 545.23125, 753.11]) && near(found[1].hi, [576.175, 654.76875, 762.0]), "{:?}", found[1]);
+        assert!((found[2].depth - 8.89).abs() < 1e-9 && (found[2].lo[0] - 823.825).abs() < 1e-6);
+        // Turned a quarter: its long side runs front to back.
+        let turned = [[0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [300.0, 400.0, 762.0, 1.0]];
+        let (found, _) = pockets(&[place(turned)], &[module()], &desk, &panels);
+        assert!((found[0].hi[1] - found[0].lo[1] - 247.65).abs() < 1e-6 && (found[0].hi[0] - found[0].lo[0] - 109.5375).abs() < 1e-6);
+        // Not square to the board, too near its edge, off it: said, never cut.
+        let (s, c) = 0.3_f64.sin_cos();
+        let askew = [[c, s, 0.0, 0.0], [-s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [700.0, 400.0, 762.0, 1.0]];
+        for (t, why) in [(askew, "quarter turns"), (at([700.0, 700.0, 762.0]), "from the edge"), (at([700.0, 400.0, 900.0]), "not on a board")] {
+            let (_, problems) = pockets(&[place(t)], &[module()], &desk, &panels);
+            assert!(problems.iter().any(|p| p.contains(why)), "{why}: {problems:?}");
+        }
+        // Moved by its bodies alone, the component's own transform left behind: the cut goes with the bodies, turned or not,
+        // and a part moved by itself is refused.
+        let native = [
+            board("Plate", [-143.0, -61.0, 0.0], [143.0, 61.0, 2.0]),
+            board("cut pocket 2", [-137.425, -54.76875, -8.89], [-123.825, 54.76875, 0.0]),
+        ];
+        let piece = Placed {
+            occurrence: "Pop-up:1".into(),
+            id: 20,
+            version: 1,
+            bodies: vec!["Plate".into(), "cut pocket 2 (2)".into()],
+            transform: at([700.0, 400.0, 762.0]),
+        };
+        let moved = [
+            board("Plate", [657.0, 539.0, 762.0], [943.0, 661.0, 764.0]),
+            board("cut pocket 2 (2)", [662.575, 545.23125, 753.11], [676.175, 654.76875, 762.0]),
+        ];
+        assert!(near(stands(&piece, &native, &moved).map(|t| [t[3][0], t[3][1], t[3][2]]).unwrap(), [800.0, 600.0, 762.0]));
+        let quarter = [
+            board("Plate", [739.0, 457.0, 762.0], [861.0, 743.0, 764.0]),
+            board("cut pocket 2 (2)", [745.23125, 462.575, 753.11], [854.76875, 476.175, 762.0]),
+        ];
+        let t = stands(&piece, &native, &quarter).unwrap();
+        assert!(near([t[3][0], t[3][1], t[3][2]], [800.0, 600.0, 762.0]) && t[0][0].abs() < 1e-9 && t[2][2] > 0.9, "{t:?}");
+        let apart = [moved[0].clone(), board("cut pocket 2 (2)", [562.575, 345.23125, 753.11], [576.175, 454.76875, 762.0])];
+        assert!(stands(&piece, &native, &apart).is_none());
+        // A cam's housing in the way is named.
+        let (found, _) = pockets(&[place(at([700.0, 600.0, 762.0]))], &[module()], &desk, &panels);
+        let bore =
+            |x: f64| crate::ledger_cams::bore_at(&panels[0], ledger_holes::HoleKind::CamCup, [x, 600.0, 736.6], [0.0, 0.0, 1.0], 15.0, 12.5, 0);
+        assert_eq!(clashes(&found, &[bore(700.0)]).len(), 1);
+        assert!(clashes(&found, &[bore(500.0)]).is_empty());
     }
 
     /// A cutter that starts inside the board (the hardware sunk a little) still opens on the board's face.

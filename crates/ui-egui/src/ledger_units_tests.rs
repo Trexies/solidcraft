@@ -141,3 +141,52 @@ fn designed_hardware_comes_in_at_its_own_size() {
     }
     let _ = std::fs::remove_file(&file);
 }
+
+/// By hand, the pop-up electrical module (owner, 2026-12-29): `LEDGER_MODULE_MAKE=<file>` models it, and
+/// `LEDGER_MODULE_PLACE="<design>|<board>|<out>|<dx>|<dy>;..."` puts the published one in each design's board, that far from
+/// the middle, and runs Calc Holes. `LEDGER_BOARDS` names the data folder's `boards.json`.
+#[test]
+fn a_module_by_hand() {
+    let mm = |v: f64| format!("{v} mm");
+    if let Ok(file) = std::env::var("LEDGER_MODULE_MAKE") {
+        let mut h = crate::scenario::Harness::new();
+        let end = (247.65 + 13.6) / 2.0;
+        for (name, middle, size) in [
+            ("Module Plate", [0.0, 0.0, 1.0], [286.0, 122.0, 2.0]),
+            ("Module Box", [0.0, 0.0, -28.0], [245.0, 107.0, 56.0]),
+            ("cut pocket 1", [0.0, 0.0, -28.0], [247.65, 109.5375, 66.0]),
+            ("cut pocket 2", [-end, 0.0, -8.89 / 2.0], [13.6, 109.5375, 8.89]),
+            ("cut pocket 3", [end, 0.0, -8.89 / 2.0], [13.6, 109.5375, 8.89]),
+        ] {
+            let lo = [0, 1, 2].map(|k| middle[k] - size[k] / 2.0);
+            h.app.run("solid.box", json!({"corner": lo, "length": mm(size[0]), "width": mm(size[1]), "height": mm(size[2]), "body_name": name})).unwrap();
+        }
+        h.app.run("appearance.assign", json!({"bodies": ["Module Plate"], "color": "#C9CCD0"})).unwrap();
+        h.app.run("appearance.assign", json!({"bodies": ["Module Box"], "color": "#1A1A1A"})).unwrap();
+        h.app.run("file.save_as", json!({"path": file, "overwrite": true})).unwrap();
+        println!("MADE {:?}", boxes(&mut h.app));
+    }
+    for job in std::env::var("LEDGER_MODULE_PLACE").unwrap_or_default().split(';').filter(|job| !job.is_empty()) {
+        let [design, board, out, dx, dy] = job.split('|').collect::<Vec<_>>()[..] else { panic!("{job}") };
+        let mut h = crate::scenario::Harness::new();
+        if design == "square" {
+            h.app.run("solid.box", json!({"corner": [0.0, 0.0, 736.6], "length": mm(1524.0), "width": mm(762.0), "height": mm(25.4), "body_name": board})).unwrap();
+        } else {
+            h.app.run("doc.open", json!({"path": design})).unwrap();
+        }
+        let piece = crate::ledger_designed::list().into_iter().find(|d| d.cutters.iter().any(|c| c.across.is_some())).expect("the module is published");
+        pick(&mut h.app, board);
+        println!("{}", crate::ledger_designed::insert(&mut h.app, &piece).unwrap());
+        let placed = crate::ledger_designed::placed(&mut h.app.session);
+        let by = [dx.parse::<f64>().unwrap(), dy.parse::<f64>().unwrap(), 0.0];
+        if by != [0.0; 3] {
+            h.app.run("solid.move", json!({"bodies": placed[0].bodies, "translate": by.map(mm)})).unwrap();
+        }
+        let placed = crate::ledger_designed::placed(&mut h.app.session);
+        println!("AT {:?} {:?}", placed[0].transform[3], placed[0].bodies);
+        let outcome = crate::ledger_cams::holes(&mut h.app);
+        println!("HOLES {}", outcome.message());
+        println!("POCKETS {}", crate::ledger_boards::ledger_meta(&mut h.app)["bores"]["pockets"]);
+        h.app.run("file.save_as", json!({"path": out, "overwrite": true})).unwrap();
+    }
+}

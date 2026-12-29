@@ -780,11 +780,8 @@ pub fn clear_holes(app: &mut crate::SolveApp) -> usize {
         if !names.is_empty() {
             let _ = app.session.execute("solid.remove", &json!({ "bodies": names }));
         }
-        let _ = crate::ledger_boards::set_ledger_entry(
-            app,
-            "bores",
-            json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }),
-        );
+        let _ =
+            crate::ledger_boards::set_ledger_entry(app, "bores", json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "cleared": true }));
         refile(app);
         names.len()
     })
@@ -833,9 +830,15 @@ fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate:
             let (cuts, wrong_cuts) = crate::ledger_designed::holes(&placed, &crate::ledger_designed::list(), &bodies, &panels_here);
             found.extend(cuts);
             wrong.extend(wrong_cuts);
-            (found, wrong)
+            let (pockets, wrong_pockets) = crate::ledger_designed::pockets(&placed, &crate::ledger_designed::list(), &bodies, &panels_here);
+            wrong.extend(wrong_pockets);
+            let mut every: Vec<crate::ledger_fittings::Bore> = all.iter().map(|(_, bore)| bore.clone()).collect();
+            every.extend(found.iter().cloned());
+            every.extend(foot_screws(&bodies, &panels_here));
+            wrong.extend(crate::ledger_designed::clashes(&pockets, &every));
+            (found, wrong, pockets)
         }
-        Err(_) => (Vec::new(), Vec::new()),
+        Err(_) => (Vec::new(), Vec::new(), Vec::new()),
     };
     let mut problems = handles.1;
     for name in records.keys() {
@@ -863,7 +866,7 @@ fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate:
     }
     // The sizes set in Ledger's Hardware tab, also over fittings placed before they were changed (owner, 2026-12-18).
     crate::ledger_boards::apply_shop_sizes(&mut bores);
-    let mut outcome = crate::ledger_fittings::mark(app, &bores, blocked);
+    let mut outcome = crate::ledger_fittings::mark(app, &bores, &handles.2, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = thin;
     outcome.problems.extend(problems);
@@ -910,6 +913,7 @@ fn holes_inner(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcom
     // A foot is screwed to the board it sits under: its ⌀8 × 25 hole is added over the engine's joints; a handle is
     // bolted through the board it stands on.
     let mut problems = Vec::new();
+    let mut pockets = Vec::new();
     if let Ok(measured) = app.session.execute("inspect.measure", &json!({})) {
         let bodies = boxes(&measured);
         let panels_here = panels_now(&bodies);
@@ -921,8 +925,12 @@ fn holes_inner(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcom
         let (cuts, wrong) = crate::ledger_designed::holes(&placed, &crate::ledger_designed::list(), &bodies, &panels_here);
         bores.extend(cuts);
         problems.extend(wrong);
+        let (cutouts, wrong) = crate::ledger_designed::pockets(&placed, &crate::ledger_designed::list(), &bodies, &panels_here);
+        problems.extend(wrong);
+        problems.extend(crate::ledger_designed::clashes(&cutouts, &bores));
+        pockets = cutouts;
     }
-    if bores.is_empty() && problems.is_empty() {
+    if bores.is_empty() && pockets.is_empty() && problems.is_empty() {
         refile(app);
         return crate::ledger_fittings::HolesOutcome {
             nothing: Some(format!("{} boards, no bore fitted on them", panels.len())),
@@ -938,7 +946,7 @@ fn holes_inner(app: &mut crate::SolveApp) -> crate::ledger_fittings::HolesOutcom
     };
     // The sizes set in Ledger's Hardware tab, also over fittings placed before they were changed (owner, 2026-12-18).
     crate::ledger_boards::apply_shop_sizes(&mut bores);
-    let mut outcome = crate::ledger_fittings::mark(app, &bores, blocked);
+    let mut outcome = crate::ledger_fittings::mark(app, &bores, &pockets, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = refused;
     outcome.problems.extend(problems);

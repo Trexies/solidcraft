@@ -169,10 +169,8 @@ pub fn fitting_steps(fastener: Fastener, bores: &[&Bore]) -> Option<Vec<Step>> {
             // housing's middle when the bolt stops at the face (the desk standard).
             let deep = dot(sub(bolt.mouth, cup.mouth), n).clamp(4.0, HOUSING_TALL - 3.5);
             let centre = add(cup.mouth, scale(n, deep));
-            let mut steps = vec![Step {
-                command: "solid.cylinder",
-                params: json!({ "base": cup.mouth, "axis": n, "diameter": 15.0, "height": HOUSING_TALL }),
-            }];
+            let mut steps =
+                vec![Step { command: "solid.cylinder", params: json!({ "base": cup.mouth, "axis": n, "diameter": 15.0, "height": HOUSING_TALL }) }];
             // The opening for the bolt's head, on the bolt's side: what the housing is turned by.
             let mut notch = box_params(add(centre, scale(toward, 5.0)), [(toward, 10.0), (n, 7.0), (t, 8.0)]);
             notch["operation"] = json!("cut");
@@ -318,6 +316,8 @@ pub fn draw(app: &mut crate::SolveApp, name: &str, steps: Vec<Step>) -> Option<S
 #[derive(Debug, Default, Clone)]
 pub struct HolesOutcome {
     pub drawn: usize,
+    /// Rectangles cut for designed hardware.
+    pub cutouts: usize,
     pub refused: usize,
     pub boards: usize,
     /// Holes an earlier build cut into the boards, taken out again.
@@ -349,8 +349,7 @@ impl HolesOutcome {
             return format!("{} holes drawn, but the hole list could NOT be saved for the machine: {why}", self.drawn);
         }
         if !self.problems.is_empty() {
-            let fittings: std::collections::BTreeSet<&str> =
-                self.problems.iter().filter_map(|p| p.split(':').next()).collect();
+            let fittings: std::collections::BTreeSet<&str> = self.problems.iter().filter_map(|p| p.split(':').next()).collect();
             return format!(
                 "{} {} to fix: {}. {} holes drawn, but NO hole list saved for the machine until {} fixed",
                 fittings.len(),
@@ -361,21 +360,17 @@ impl HolesOutcome {
             );
         }
         if let Some(warning) = crate::ledger_cams::thin_warning(&self.too_thin) {
-            return format!(
-                "{warning}. {} holes drawn, but NO hole list saved for the machine until those joints are fixed",
-                self.drawn
-            );
+            return format!("{warning}. {} holes drawn, but NO hole list saved for the machine until those joints are fixed", self.drawn);
         }
-        let sizes: Vec<String> =
-            self.by_size.iter().map(|(dia, depth, n)| format!("{n} at {dia} mm x {depth} deep")).collect();
-        let mut line = format!(
-            "{} {} in {} {} ({})",
-            self.drawn,
-            if self.drawn == 1 { "hole" } else { "holes" },
-            self.boards,
-            if self.boards == 1 { "board" } else { "boards" },
-            sizes.join(", ")
-        );
+        let sizes: Vec<String> = self.by_size.iter().map(|(dia, depth, n)| format!("{n} at {dia} mm x {depth} deep")).collect();
+        let mut line = format!("{} {}", self.drawn, if self.drawn == 1 { "hole" } else { "holes" });
+        if self.cutouts > 0 {
+            line.push_str(&format!(" and {} rectangular {}", self.cutouts, if self.cutouts == 1 { "cutout" } else { "cutouts" }));
+        }
+        line.push_str(&format!(" in {} {}", self.boards, if self.boards == 1 { "board" } else { "boards" }));
+        if !sizes.is_empty() {
+            line.push_str(&format!(" ({})", sizes.join(", ")));
+        }
         if self.uncut > 0 {
             line.push_str(&format!("; {} holes cut by an earlier build filled back in", self.uncut));
         }
@@ -409,7 +404,7 @@ pub fn clear_bores(app: &mut crate::SolveApp) -> usize {
 }
 
 /// Draw every bore as a marker, and keep the list for the machine file. `bores` come from one engine run.
-pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) -> HolesOutcome {
+pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], pockets: &[crate::ledger_designed::Pocket], blocked: Option<String>) -> HolesOutcome {
     let mut outcome = HolesOutcome::default();
     let mut boards = std::collections::BTreeSet::new();
     let mut sizes: std::collections::BTreeMap<(i64, i64), usize> = std::collections::BTreeMap::new();
@@ -458,6 +453,45 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
             "direction": bore.dir,
         }));
     }
+    let mut cutouts: Vec<Value> = Vec::new();
+    for (index, pocket) in pockets.iter().enumerate() {
+        let name = format!("{HOLE_MARKER}{}", bores.len() + index + 1);
+        let proud = |k: usize, side: f64| if pocket.out[k] * side > 0.5 { 0.3 } else { 0.0 };
+        let lo = [0, 1, 2].map(|k| pocket.lo[k] - proud(k, -1.0));
+        let hi = [0, 1, 2].map(|k| pocket.hi[k] + proud(k, 1.0));
+        let made = app.session.execute(
+            "solid.box",
+            &in_mm(
+                json!({ "corner": lo, "length": hi[0] - lo[0], "width": hi[1] - lo[1], "height": hi[2] - lo[2], "name": name, "body_name": name }),
+            ),
+        );
+        let Ok(made) = made else {
+            outcome.refused += 1;
+            continue;
+        };
+        let body = made.pointer("/created_bodies/0").and_then(Value::as_str).map_or(name, str::to_owned);
+        outcome.names.push(body);
+        outcome.cutouts += 1;
+        boards.insert(pocket.board.clone());
+        cutouts.push(json!({
+            "board": pocket.board,
+            "hardware": pocket.hardware,
+            "name": pocket.name,
+            "face": if pocket.face == Face::Back { "back" } else { "front" },
+            "x": round3(pocket.local[0]),
+            "y": round3(pocket.local[1]),
+            "width": round3(pocket.sides[0]),
+            "height": round3(pocket.sides[1]),
+            "depth": round3(pocket.depth),
+            "through": pocket.through,
+            "board_size": pocket.panel.map(round3),
+            // Where it is on the board as modelled: what the router's file is made from, beside the board's own outline.
+            "from": ([0, 1, 2].map(|k| round3(pocket.lo[k] - pocket.board_lo[k]))),
+            "to": ([0, 1, 2].map(|k| round3(pocket.hi[k] - pocket.board_lo[k]))),
+            "board_box": ([0, 1, 2].map(|k| round3(pocket.board_hi[k] - pocket.board_lo[k]))),
+            "out": pocket.out.map(f64::round),
+        }));
+    }
     if !outcome.names.is_empty() {
         let _ = app.session.execute("appearance.assign", &json!({ "bodies": outcome.names, "color": "#1E1E1E" }));
     }
@@ -466,7 +500,7 @@ pub fn mark(app: &mut crate::SolveApp, bores: &[Bore], blocked: Option<String>) 
     // A list missing joints must never reach the machine: an earlier, complete one is taken out too, so nothing stale
     // is left looking valid.
     let entry = match blocked {
-        None => json!({ "format": "ledger-bores/1", "units": "mm", "holes": record }),
+        None => json!({ "format": "ledger-bores/1", "units": "mm", "holes": record, "pockets": cutouts }),
         Some(why) => json!({ "format": "ledger-bores/1", "units": "mm", "holes": [], "blocked": why }),
     };
     if let Err(why) = crate::ledger_boards::set_ledger_entry(app, "bores", entry) {
@@ -517,11 +551,7 @@ mod tests {
         let boards = desk();
         let mut panels = translate_boards(&boards).panels;
         let run = plan(&mut panels, &Settings::default());
-        let bores = run
-            .holes
-            .iter()
-            .filter_map(|hole| panels.iter().find(|p| p.id == hole.part_id).map(|panel| bore(panel, hole)))
-            .collect();
+        let bores = run.holes.iter().filter_map(|hole| panels.iter().find(|p| p.id == hole.part_id).map(|panel| bore(panel, hole))).collect();
         (boards, bores)
     }
 
@@ -543,9 +573,7 @@ mod tests {
                     bore.dir
                 );
             }
-            let on_surface = (0..3).any(|axis| {
-                (bore.mouth[axis] - board.lo[axis]).abs() < 0.05 || (bore.mouth[axis] - board.hi[axis]).abs() < 0.05
-            });
+            let on_surface = (0..3).any(|axis| (bore.mouth[axis] - board.lo[axis]).abs() < 0.05 || (bore.mouth[axis] - board.hi[axis]).abs() < 0.05);
             assert!(on_surface, "{:?} mouth is not on {}'s surface: {:?}", bore.kind, bore.board, bore.mouth);
         }
     }
@@ -557,10 +585,8 @@ mod tests {
         let mut checked = 0;
         for station in bores.iter().map(|b| b.station).collect::<std::collections::BTreeSet<_>>() {
             let group: Vec<&Bore> = bores.iter().filter(|b| b.station == station).collect();
-            let (Some(cup), Some(bolt)) = (
-                group.iter().find(|b| b.kind == HoleKind::CamCup),
-                group.iter().find(|b| b.kind == HoleKind::EdgeBolt),
-            ) else {
+            let (Some(cup), Some(bolt)) = (group.iter().find(|b| b.kind == HoleKind::CamCup), group.iter().find(|b| b.kind == HoleKind::EdgeBolt))
+            else {
                 continue;
             };
             // The cup sits 33 mm from the bolt's mouth, whichever board it is in.
@@ -592,8 +618,16 @@ mod tests {
             local: [0.0; 3],
             panel: [0.0; 3],
         };
-        let bolt = Bore { board: "side".into(), kind: HoleKind::EdgeBolt, face: Face::Edge, mouth: [1188.1, -400.1, 736.6],
-            dir: [0.0, 0.0, -1.0], dia: 8.0, depth: 33.0, ..cup.clone() };
+        let bolt = Bore {
+            board: "side".into(),
+            kind: HoleKind::EdgeBolt,
+            face: Face::Edge,
+            mouth: [1188.1, -400.1, 736.6],
+            dir: [0.0, 0.0, -1.0],
+            dia: 8.0,
+            depth: 33.0,
+            ..cup.clone()
+        };
         let steps = fitting_steps(Fastener::Cam, &[&cup, &bolt]).expect("drawn");
         let notch = &steps[1].params["center"];
         assert!(notch[0].as_f64().unwrap() > 1155.6, "the opening faces the seam at x = 1188: {notch}");
