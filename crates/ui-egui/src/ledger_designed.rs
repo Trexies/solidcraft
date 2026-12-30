@@ -462,7 +462,10 @@ pub(crate) fn holes(placed: &[Placed], designed: &[Designed], bodies: &[Box3], p
                     continue;
                 }
                 let Some(panel) = panels.iter().find(|p| p.name == cut.board) else {
-                    problems.push(format!("{}: {} is not a board the hole rules can read", piece.occurrence, cut.board));
+                    problems.push(format!(
+                        "{}: {} is not a board the hole rules can read - if its edgebanding is loose, press Merge edgebanding, then Calc Holes",
+                        piece.occurrence, cut.board
+                    ));
                     continue;
                 };
                 bores.push(crate::ledger_cams::bore_at(panel, ledger_holes::HoleKind::Designed, cut.mouth, cut.dir, cutter.diameter, cut.depth, 0));
@@ -561,7 +564,10 @@ pub(crate) fn pockets(placed: &[Placed], designed: &[Designed], bodies: &[Box3],
             continue;
         }
         let Some(panel) = panels.iter().find(|p| p.name == board.name) else {
-            problems.push(format!("{}: {} is not a board the hole rules can read", piece.occurrence, board.name));
+            problems.push(format!(
+                "{}: {} is not a board the hole rules can read - if its edgebanding is loose, press Merge edgebanding, then Calc Holes",
+                piece.occurrence, board.name
+            ));
             continue;
         };
         for cutter in cutters {

@@ -209,12 +209,27 @@ fn grommets_by_hand() {
         let (design, out) = job.split_once('|').unwrap();
         let mut h = crate::scenario::Harness::new();
         h.app.run("doc.open", json!({"path": design})).unwrap();
+        // With LEDGER_GROMMETS_MERGE, the loose edgebanding joined to its boards, as the button does.
+        if std::env::var("LEDGER_GROMMETS_MERGE").is_ok() {
+            println!("BEFORE {}", crate::ledger_cams::holes(&mut h.app).message());
+            println!("MERGE {:?}", crate::ledger_edgeband::merge(&mut h.app));
+            println!("MERGED {}", crate::ledger_cams::holes(&mut h.app).message());
+        }
         let start = boxes(&mut h.app).len();
         let pockets = |app: &mut crate::SolveApp| {
             let meta = crate::ledger_boards::ledger_meta(app)["bores"]["pockets"].clone();
             meta.as_array().map(|p| p.iter().map(|p| format!("{} {} {}..{}", p["board"], p["hardware"], p["from"], p["to"])).collect::<Vec<_>>())
         };
-        println!("== {design}\nADD {:?}", add(&mut h.app, &Spot::ALL));
+        // `<out>!` starts with the top selected, as a person does it.
+        let (out, pick) = out.strip_suffix('!').map_or((out, false), |out| (out, true));
+        let tops: Vec<String> = boxes(&mut h.app).into_keys().filter(|n| n.to_lowercase().contains("top")).collect();
+        if pick {
+            h.app.session.selection = tops.iter().take(1).map(|name| solidcraft_engine::Sel::Body { name: name.clone() }).collect();
+        }
+        println!("== {design} picked {pick} tops {tops:?}\nADD {:?}", add(&mut h.app, &Spot::ALL));
+        for (name, b) in boxes(&mut h.app).into_iter().filter(|(n, _)| n.starts_with("Grommet Ring") || tops.contains(n)) {
+            println!("AT {name} {b:.1?}");
+        }
         println!("AGAIN {:?}", add(&mut h.app, &Spot::ALL));
         println!("{}\n{:#?}", crate::ledger_cams::holes(&mut h.app).message(), pockets(&mut h.app));
         println!("SWAP {:?}", swap(&mut h.app));

@@ -133,22 +133,36 @@ fn across(top: &Box3, modesty: Option<&Box3>, at: [f64; 3], opening: [f64; 2]) -
     (then >= top.lo[deep] + RING - 0.01 && then <= top.hi[deep] - RING + 0.01).then_some((to, opening[deep].abs() > 0.7))
 }
 
-/// Turn bodies about the upright line through `from`, and take that point to `to`.
+/// The middle of the box round these bodies, across the top: a grommet's own middle, as its ring is round and its widest part.
+fn middle(app: &mut crate::SolveApp, bodies: &[String]) -> Option<[f64; 2]> {
+    let measured = app.session.execute("inspect.measure", &json!({})).ok()?;
+    let found: Vec<Box3> = crate::ledger_cams::boxes(&measured).into_iter().filter(|b| bodies.contains(&b.name)).collect();
+    let mid = |k: usize| {
+        let lo = found.iter().map(|b| b.lo[k]).fold(f64::MAX, f64::min);
+        let hi = found.iter().map(|b| b.hi[k]).fold(f64::MIN, f64::max);
+        (lo + hi) / 2.0
+    };
+    (!found.is_empty()).then(|| [mid(0), mid(1)])
+}
+
+/// Turn a grommet about the upright, and take its middle from `from` to `to`. Where the turn leaves it is measured, never
+/// worked out: Move turns a placed part about the part's own zero, which is the drawing's only for one that came in there, so
+/// the first of three landed off the board whenever the top was selected (owner, 2026-12-30). Not where it should be: an error.
 fn carry(app: &mut crate::SolveApp, bodies: &[String], from: [f64; 3], to: [f64; 3], turn: f64) -> Result<(), String> {
     let mm = |v: f64| format!("{v} mm");
+    let lost = || "the grommet could not be measured".to_owned();
     let turn = turn.rem_euclid(std::f64::consts::TAU);
-    let mut now = from;
     if turn > 1e-6 && turn < std::f64::consts::TAU - 1e-6 {
-        app.run(
-            "solid.move",
-            json!({ "bodies": bodies, "axis": [0, 0, 1], "angle": format!("{} deg", turn.to_degrees().round()), "origin": [0, 0, 0] }),
-        )?;
-        let (s, c) = turn.sin_cos();
-        now = [from[0] * c - from[1] * s, from[0] * s + from[1] * c, from[2]];
+        app.run("solid.move", json!({ "bodies": bodies, "axis": [0, 0, 1], "angle": format!("{} deg", turn.to_degrees().round()) }))?;
     }
-    let by = [0, 1, 2].map(|k| to[k] - now[k]);
+    let now = middle(app, bodies).ok_or_else(lost)?;
+    let by = [to[0] - now[0], to[1] - now[1], to[2] - from[2]];
     if by.iter().any(|v| v.abs() > 1e-6) {
         app.run("solid.move", json!({ "bodies": bodies, "translate": by.map(mm) }))?;
+    }
+    let stands = middle(app, bodies).ok_or_else(lost)?;
+    if (stands[0] - to[0]).hypot(stands[1] - to[1]) > 0.1 {
+        return Err("a grommet did not land where it belongs - nothing was changed".to_owned());
     }
     Ok(())
 }
@@ -344,5 +358,34 @@ mod tests {
         // A modesty at the very back leaves no room behind it.
         let flush = board("Modesty", [20.0, -900.0, 0.0], [2080.0, -881.0, 736.0]);
         assert!(across(top, Some(&flush), at, [0.0, 1.0]).is_none());
+    }
+
+    /// One that came in away from the drawing's zero (the top was selected) still turns and lands where it is sent.
+    #[test]
+    fn a_grommet_that_came_in_on_the_board_lands_where_it_belongs() {
+        let path = std::env::temp_dir().join(format!("ledger-grommet-{}.solidcraft", std::process::id()));
+        let path = path.to_string_lossy().into_owned();
+        let mut h = crate::scenario::Harness::new();
+        h.app
+            .run(
+                "solid.cylinder",
+                json!({ "base": [0, 0, 0], "axis": [0, 0, 1], "diameter": "76 mm", "height": "6 mm", "body_name": "Grommet Ring" }),
+            )
+            .unwrap();
+        h.app.run("file.save_as", json!({ "path": path, "overwrite": true })).unwrap();
+        for (at, turn) in
+            [([0.0; 3], FRAC_PI_2), ([838.0, -305.0, 762.0], FRAC_PI_2), ([838.0, -305.0, 762.0], PI), ([838.0, -305.0, 762.0], 3.0 * FRAC_PI_2)]
+        {
+            let mut h = crate::scenario::Harness::new();
+            h.app.run("component.insert_design", json!({ "path": path, "name": "Grommet v1", "translate": at })).unwrap();
+            let bodies = vec!["Grommet Ring".to_owned()];
+            let to = [114.3, -114.3, 762.0];
+            carry(&mut h.app, &bodies, at, to, turn).unwrap();
+            let now = middle(&mut h.app, &bodies).unwrap();
+            assert!((now[0] - to[0]).abs() < 0.01 && (now[1] - to[1]).abs() < 0.01, "{at:?} {turn}: {now:?}");
+            // And again from there, as Swap does.
+            carry(&mut h.app, &bodies, to, [114.3, -500.0, 762.0], PI).unwrap();
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
