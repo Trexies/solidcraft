@@ -1511,7 +1511,63 @@ fn ribbon_button_icon(ui: &egui::Ui, id: &str, rect: Rect, label: &str, menu: bo
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    response
+    // A menu button is drawn twice, so its card is put on the second one ([`menu_button`]).
+    if menu { response } else { explained(response, id, label) }
+}
+
+/// What each button of the tab does, by its id: shown under its name when the pointer rests on it (owner, 2026-12-30).
+fn about(id: &str) -> &'static str {
+    match id {
+        "Materials" => "Shows the buttons for boards and skins: add a sheet, cut a panel, or change what a piece is made of.",
+        "Hardware" => "Shows the buttons for camlocks, shelf pins, grommets and other hardware, and the holes they need.",
+        "board" => "Adds a board from Ledger's materials. Pick the material and its size for a whole sheet, or Cut a panel to type your own size.",
+        "snap" => "While this is on, a board you move closes the small gap to the board next to it. Turn it off to place boards freely.",
+        "skin" => {
+            "Changes the material of the boards you selected. If the new one is a different thickness, you see what will move before it changes."
+        }
+        "camlocks" => "Places the cams and dowels by the shop's rule, flips the cams you select, or takes them all out.",
+        "pins" => "Puts the shelves you select on adjustable pins or locking connectors, or takes them off again.",
+        "holes" => {
+            "Works out every hole for the hardware in the design and saves the list for the machines, or clears it. Calculate again after you move any hardware."
+        }
+        "grommets" => "Puts grommets in the top, 4-1/2\" from the sides and the modesty, or swaps them to the other side of the modesty.",
+        "add_hardware" => {
+            "Adds one piece of hardware by hand, such as a cam, a dowel, a handle or an electrical module. Select the boards it goes on first."
+        }
+        "hw_snap" => "While this is on, hardware you move slides along its joint. Turn it off to move it freely.",
+        "wireframe" => "Shows the boards as outlines and keeps the hardware solid, so you can see every cam, dowel and hole.",
+        "grain" => "Shows which way the grain runs on each board, or turns it on the boards you select.",
+        "bands" => "Joins loose strips of edgebanding to the boards they belong to, so each board counts as one piece.",
+        "name" => "Names the parts of an imported drawing by their shape and place, such as top or side. Parts it isn't sure of keep their number.",
+        "picture" => "Takes a picture of the model as you see it now, and uses it as this product's preview in Ledger.",
+        "reload" => "Reads the materials and hardware from Ledger again, if something you just changed there isn't showing here.",
+        _ => "",
+    }
+}
+
+/// SolidCraft's own hover card, as its ribbon draws it: the name, and under it what it does.
+fn card(response: egui::Response, name: &str, what: &str) -> egui::Response {
+    if what.is_empty() {
+        return response;
+    }
+    response.on_hover_ui(|ui| {
+        let t = Tokens::get();
+        ui.set_width(280.0);
+        ui.label(egui::RichText::new(name).font(crate::fonts::semibold(t.font_heading)).color(t.text));
+        ui.add(egui::Label::new(egui::RichText::new(what).color(t.text_dim)).wrap());
+    })
+}
+
+fn explained(response: egui::Response, id: &str, label: &str) -> egui::Response {
+    card(response, label, about(id))
+}
+
+/// A button that opens a menu: drawn, then drawn again pressed when its menu is open, with its card while it is not.
+fn menu_button(ui: &egui::Ui, id: &str, rect: Rect, label: &str, icon: &str) -> (egui::Response, bool) {
+    let response = ribbon_button_icon(ui, id, rect, label, true, false, Some(icon));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let response = ribbon_button_icon(ui, id, rect, label, true, open, Some(icon));
+    (if open { response } else { explained(response, id, label) }, open)
 }
 
 /// A group's name under its buttons, and the hairline that closes the group - the ribbon's own separator between sections.
@@ -1539,9 +1595,7 @@ fn group_rule(ui: &egui::Ui, area: Rect, x: f32) {
 fn board_dropdown(ui: &mut egui::Ui, rect: Rect, tree: &Shelf) -> (Option<Board>, Option<Board>) {
     let mut add: Option<Board> = None;
     let mut cut: Option<Board> = None;
-    let response = ribbon_button_icon(ui, "board", rect, "Board", true, false, Some("sheet"));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let response = ribbon_button_icon(ui, "board", rect, "Board", true, open, Some("sheet"));
+    let (response, _) = menu_button(ui, "board", rect, "Board", "sheet");
     crate::scenario::publish_handle("ledger:board_menu", rect.center());
 
     // Folders open the next level; a material opens its sizes beside its row.
@@ -1576,9 +1630,7 @@ fn grain_menu(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
     if on {
         refresh_grain(app);
     }
-    let response = ribbon_button_icon(ui, "grain", rect, "Grain", true, false, Some("material"));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let response = ribbon_button_icon(ui, "grain", rect, "Grain", true, open, Some("material"));
+    let (response, open) = menu_button(ui, "grain", rect, "Grain", "material");
     let chosen = if open { selected_boards(app) } else { Vec::new() };
     let any_turned = GRAIN_CACHE.lock().map(|cache| cache.boards.iter().any(|b| b.across)).unwrap_or(false);
     let mut show: Option<bool> = None;
@@ -1649,9 +1701,7 @@ fn grain_menu(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect) {
 fn skin_dropdown(app: &mut SolveApp, ui: &mut egui::Ui, rect: Rect, tree: &Shelf) {
     let selected = selected_bodies(app);
     let mut skin: Option<Board> = None;
-    let response = ribbon_button_icon(ui, "skin", rect, "Skin", true, false, Some("render_paint"));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let response = ribbon_button_icon(ui, "skin", rect, "Skin", true, open, Some("render_paint"));
+    let (response, _) = menu_button(ui, "skin", rect, "Skin", "render_paint");
     crate::scenario::publish_handle("ledger:skin_menu", rect.center());
 
     // Ledger's folders, all the way down (Laminate Boards > 4'x8' > 1/2" > Asian Night): the board picked is the
@@ -2204,9 +2254,7 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
 /// The `Add ▾` button: pick a cam, a wooden dowel or a foot screw, and it is put onto the selected boards
 /// ([`crate::ledger_insert`]); the status line says what was added or why nothing was.
 fn add_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
-    let response = ribbon_button_icon(ui, "add_hardware", rect, "Add", true, false, Some("plus"));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let response = ribbon_button_icon(ui, "add_hardware", rect, "Add", true, open, Some("plus"));
+    let (response, _) = menu_button(ui, "add_hardware", rect, "Add", "plus");
     let mut chosen = None;
     let mut chosen_designed = None;
     egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
@@ -2258,9 +2306,7 @@ fn add_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
 
 /// The `Grommets ▾` button: tick left, center and right, and they are put in the top.
 fn grommets_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str) {
-    let response = ribbon_button_icon(ui, "grommets", rect, label, true, false, Some("hole"));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let response = ribbon_button_icon(ui, "grommets", rect, label, true, open, Some("hole"));
+    let (response, _) = menu_button(ui, "grommets", rect, label, "hole");
     let mut go = None;
     let mut swap = false;
     egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).frame(crate::ui_kit::Container::menu_frame()).show(
@@ -2273,16 +2319,22 @@ fn grommets_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str)
                 let tick = ui.checkbox(on, spot.label());
                 crate::scenario::publish_handle(&format!("ledger:grommet:{}", spot.label().to_lowercase()), tick.rect.center());
             }
-            let place = ui.add_enabled(ticked.contains(&true), egui::Button::new("Place Grommets"));
+            let place = card(
+                ui.add_enabled(ticked.contains(&true), egui::Button::new("Place Grommets")),
+                "Place Grommets",
+                "Puts a grommet at each spot you ticked. It skips a spot that already has one.",
+            );
             crate::scenario::publish_handle("ledger:grommet:place", place.rect.center());
             if place.clicked() {
                 go = Some(crate::ledger_grommets::Spot::ALL.into_iter().zip(*ticked).filter(|(_, on)| *on).map(|(spot, _)| spot).collect::<Vec<_>>());
                 egui::Popup::close_all(ui.ctx());
             }
             ui.separator();
-            let row = ui
-                .selectable_label(false, "Swap Grommets")
-                .on_hover_text("Move the grommets to the other side of the modesty: the picked ones, or all of them with none picked.");
+            let row = card(
+                ui.selectable_label(false, "Swap Grommets"),
+                "Swap Grommets",
+                "Moves the grommets to the other side of the modesty: the ones you selected, or all of them.",
+            );
             crate::scenario::publish_handle("ledger:grommet:swap", row.rect.center());
             if row.clicked() {
                 swap = true;
@@ -2318,9 +2370,7 @@ fn hardware_menu<'a>(
     note: Option<&str>,
     groups: &[&[MenuLine<'a>]],
 ) -> Option<&'a str> {
-    let response = ribbon_button_icon(ui, id, rect, label, true, false, Some(icon));
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let response = ribbon_button_icon(ui, id, rect, label, true, open, Some(icon));
+    let (response, _) = menu_button(ui, id, rect, label, icon);
     crate::scenario::publish_target(&format!("ledger:{id}"), rect);
     let mut chosen = None;
     egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
@@ -2332,7 +2382,7 @@ fn hardware_menu<'a>(
                 ui.separator();
             }
             for (handle, words, what) in *group {
-                let item = ui.selectable_label(false, *words).on_hover_text(*what);
+                let item = card(ui.selectable_label(false, *words), words, what);
                 crate::scenario::publish_handle(&format!("ledger:{id}:{handle}"), item.rect.center());
                 if item.clicked() {
                     chosen = Some(*handle);
@@ -2550,6 +2600,20 @@ mod tests {
     use super::*;
 
     /// The SOL-DKS-2448 desk as measured: the top, the modesty and the two legs are boards; a cam block and a glide are not.
+    /// Every button of the tab says what it does when the pointer rests on it (owner, 2026-12-30).
+    #[test]
+    fn every_button_says_what_it_does() {
+        let source = include_str!("ledger_boards.rs").split("#[cfg(test)]").next().unwrap();
+        let mut ids: Vec<&str> = vec!["Materials", "Hardware", "bands", "name", "picture", "reload"];
+        for call in ["ribbon_button_icon(ui, \"", "menu_button(ui, \"", "hardware_menu(ui, \""] {
+            ids.extend(source.split(call).skip(1).filter_map(|rest| rest.split('"').next()));
+        }
+        assert!(ids.len() >= 17, "{ids:?}");
+        for id in ids {
+            assert!(about(id).len() > 40, "{id} has no words");
+        }
+    }
+
     #[test]
     fn the_grain_goes_on_boards_and_follows_the_turned_list() {
         let measured = serde_json::json!({"bodies": [
