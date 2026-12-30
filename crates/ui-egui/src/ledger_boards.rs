@@ -1980,12 +1980,12 @@ pub fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect) {
 
     // The view switch is the tab's, not the materials list's: on the hardware subtab the model still has to be readable, and the
     // shop asked to swap views while working rather than through the host program.
-    let wire_w = button_width(ui, "edges");
+    let wire_w = button_width(ui, "Edges");
     let grain_w = button_width(ui, "Grain");
     let width = wire_w + grain_w + BUTTON_GAP + 2.0 * INSET;
     let wire_rect = Rect::from_min_size(pos2(x + INSET, top + 2.0), vec2(wire_w, BUTTON_HEIGHT));
     let mut wireframe = solid_hardware(app);
-    if ribbon_button_icon(ui, "wireframe", wire_rect, "edges", false, wireframe, Some("style_wireframe")).clicked() {
+    if ribbon_button_icon(ui, "wireframe", wire_rect, "Edges", false, wireframe, Some("style_wireframe")).clicked() {
         wireframe = !wireframe;
         let style = if wireframe { "wireframe" } else { "shaded_with_edges" };
         let done = app.run("view.visual_style", serde_json::json!({ "style": style })).is_ok();
@@ -2129,7 +2129,7 @@ fn materials_panel(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect, mut x: f32
     let (add, cut) = board_dropdown(ui, board_rect, &tree);
     let mut snap = SNAP_ON.load(std::sync::atomic::Ordering::Relaxed);
     let snap_rect = Rect::from_min_size(pos2(board_rect.right() + BUTTON_GAP, top + 2.0), vec2(snap_w, BUTTON_HEIGHT));
-    if ribbon_button_icon(ui, "snap", snap_rect, "snap", false, snap, Some("align")).clicked() {
+    if ribbon_button_icon(ui, "snap", snap_rect, "Snap", false, snap, Some("align")).clicked() {
         snap = !snap;
         SNAP_ON.store(snap, std::sync::atomic::Ordering::Relaxed);
     }
@@ -2163,131 +2163,39 @@ fn materials_panel(app: &mut SolveApp, ui: &mut egui::Ui, area: Rect, mut x: f32
 fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 {
     let top = area.top();
     let mut x = x;
-    // Counting camlocks happens here now: on the design, where the seams can be seen while they are worked out.
-    let label = "Calc Camlocks";
-    let width = button_width_at(ui, label, 110.0) + 2.0 * INSET;
-    let rect = Rect::from_min_size(pos2(x + INSET, top + 2.0), vec2(width - 2.0 * INSET, BUTTON_HEIGHT));
-    if ribbon_button_icon(ui, "camlocks", rect, label, false, false, Some("edge_continuity")).clicked() {
-        // Hardware moved or flipped by hand is the operator's: ask before the rule puts it back.
-        let hand = crate::ledger_hand::hand_changed(app);
-        if hand.is_empty() {
-            let outcome = crate::ledger_cams::calc(app);
-            app.set_status(outcome.message(), outcome.is_warning());
-        } else {
-            *PENDING_KEEP.lock().unwrap_or_else(|e| e.into_inner()) = Some(hand);
-        }
-    }
-    crate::scenario::publish_target("ledger:camlocks", rect);
-    let mut width = width;
-    // Adjustable shelves: on pins, a button of their own (owner, 2026-12-21: Calc Camlocks is for cams and dowels).
-    let pins_label = "Calc Pins";
-    let pins_width = button_width_at(ui, pins_label, 96.0) + 2.0 * INSET;
-    let pins_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(pins_width - 2.0 * INSET, BUTTON_HEIGHT));
-    pins_dropdown(app, ui, pins_rect, pins_label);
-    crate::scenario::publish_target("ledger:calc_pins", pins_rect);
-    width += pins_width;
-    let unpin_label = "Clear Pins";
-    let unpin_width = button_width_at(ui, unpin_label, 84.0) + 2.0 * INSET;
-    let unpin_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(unpin_width - 2.0 * INSET, BUTTON_HEIGHT));
-    if ribbon_button_icon(ui, "clear_pins", unpin_rect, unpin_label, false, false, Some("delete"))
-        .on_hover_text(
-            "Take the selected shelves (or every shelf) off pins: the pins and their holes go, and the shelf is put back against its sides.",
-        )
-        .clicked()
-    {
-        let (line, warn) = crate::ledger_pins::clear(app);
-        app.set_status(line, warn);
-    }
-    crate::scenario::publish_target("ledger:clear_pins", unpin_rect);
-    width += unpin_width;
-    // The bores themselves, cut into the boards: what the shop floor's machine will drill.
-    let holes_label = "Calc Holes";
-    let holes_width = button_width_at(ui, holes_label, 90.0) + 2.0 * INSET;
-    let holes_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(holes_width - 2.0 * INSET, BUTTON_HEIGHT));
-    if ribbon_button_icon(ui, "holes", holes_rect, holes_label, false, false, Some("hole")).clicked() {
-        let outcome = crate::ledger_cams::holes(app);
-        app.set_status(outcome.message(), outcome.is_warning());
-    }
-    crate::scenario::publish_target("ledger:holes", holes_rect);
-    let mut width = width + holes_width;
-    // Turn a cam over so it sits in the other face of its board; Calc Holes then drills it where it now is.
-    let flip_label = "Flip cam";
-    let flip_width = button_width_at(ui, flip_label, 84.0) + 2.0 * INSET;
-    let flip_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(flip_width - 2.0 * INSET, BUTTON_HEIGHT));
-    if ribbon_button_icon(ui, "flip_cam", flip_rect, flip_label, false, false, Some("mirror")).clicked() {
-        let chosen: Vec<String> = crate::ledger_resize::selected(app).into_iter().filter(|name| name.starts_with("cam ")).collect();
-        if chosen.is_empty() {
-            app.set_status("flip cam: select the cams to flip in the model first", true);
-        } else {
-            let flipped = crate::ledger_hand::as_one_step(app, "Flip cam", |app| crate::ledger_hand::flip(app, &chosen));
-            let mut line = if flipped.done.is_empty() {
-                "nothing flipped".to_owned()
-            } else {
-                format!(
-                    "flipped {} to the other face of {} board - press Calc Holes to drill for it",
-                    flipped.done.join(", "),
-                    if flipped.done.len() == 1 { "its" } else { "their" }
-                )
-            };
-            if !flipped.visible.is_empty() {
-                line.push_str(&format!("; check: {} now open on a face the finished piece shows", flipped.visible.join(", ")));
-            }
-            if !flipped.refused.is_empty() {
-                line.push_str(&format!("; {} could not be flipped (press Calc Camlocks first)", flipped.refused.join(", ")));
-            }
-            app.set_status(line, flipped.done.is_empty() || !flipped.visible.is_empty());
-        }
-    }
-    crate::scenario::publish_target("ledger:flip_cam", flip_rect);
-    width += flip_width;
-    let clear_label = "Clear holes";
-    let clear_width = button_width_at(ui, clear_label, 84.0) + 2.0 * INSET;
-    let clear_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(clear_width - 2.0 * INSET, BUTTON_HEIGHT));
-    if ribbon_button_icon(ui, "clear_holes", clear_rect, clear_label, false, false, Some("delete")).clicked() {
-        let n = crate::ledger_cams::clear_holes(app);
-        app.set_status(format!("{n} hole markers and the machine hole list cleared; the hardware is untouched"), false);
-    }
-    crate::scenario::publish_target("ledger:clear_holes", clear_rect);
-    width += clear_width;
+    let mut width = INSET;
+    // One button per kind of hardware, each with all that is done to it (owner, 2026-12-30).
+    let mut next = |label: &str| {
+        // Room for the arrow beside the words, on both sides so they stay centred.
+        let w = button_width_at(ui, label, 110.0) + 12.0;
+        let rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(w, BUTTON_HEIGHT));
+        width += w + 2.0 * INSET;
+        rect
+    };
+    let rect = next("Camlocks");
+    camlocks_menu(app, ui, rect);
+    let rect = next("Pins");
+    pins_menu(app, ui, rect);
+    let rect = next("Holes");
+    holes_menu(app, ui, rect);
+    let rect = next("Grommets");
+    grommets_dropdown(app, ui, rect, "Grommets");
+    crate::scenario::publish_target("ledger:grommets", rect);
     // Hardware by hand: a cam, a wooden dowel or a foot screw on the boards that are selected.
-    let add_label = "Add";
-    let add_width = button_width_at(ui, add_label, 64.0) + 2.0 * INSET;
-    let add_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(add_width - 2.0 * INSET, BUTTON_HEIGHT));
-    add_dropdown(app, ui, add_rect);
-    crate::scenario::publish_target("ledger:add_hardware", add_rect);
-    width += add_width;
-    // Grommets by the shop's rule, and the same ones across the modesty (owner, 2026-12-29).
-    let grommet_label = "Grommets";
-    let grommet_width = button_width_at(ui, grommet_label, 84.0) + 2.0 * INSET;
-    let grommet_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(grommet_width - 2.0 * INSET, BUTTON_HEIGHT));
-    grommets_dropdown(app, ui, grommet_rect, grommet_label);
-    crate::scenario::publish_target("ledger:grommets", grommet_rect);
-    width += grommet_width;
-    let swap_label = "Swap grommets";
-    let swap_width = button_width_at(ui, swap_label, 84.0) + 2.0 * INSET;
-    let swap_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(swap_width - 2.0 * INSET, BUTTON_HEIGHT));
-    if ribbon_button_icon(ui, "swap_grommets", swap_rect, swap_label, false, false, Some("mirror"))
-        .on_hover_text("Move the grommets to the other side of the modesty: the picked ones, or all of them with none picked.")
-        .clicked()
-    {
-        match crate::ledger_grommets::swap(app) {
-            Ok(line) => app.set_status(line, false),
-            Err(why) => app.set_status(why, true),
-        }
-    }
-    crate::scenario::publish_target("ledger:swap_grommets", swap_rect);
-    width += swap_width;
+    let rect = next("Add");
+    add_dropdown(app, ui, rect);
+    crate::scenario::publish_target("ledger:add_hardware", rect);
     // The same snap switch as beside the boards: here it keeps moved hardware on its joint.
     let snap_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(SQUARE, BUTTON_HEIGHT));
     let mut snap = SNAP_ON.load(std::sync::atomic::Ordering::Relaxed);
-    if ribbon_button_icon(ui, "hw_snap", snap_rect, "snap", false, snap, Some("align")).clicked() {
+    if ribbon_button_icon(ui, "hw_snap", snap_rect, "Snap", false, snap, Some("align")).clicked() {
         snap = !snap;
         SNAP_ON.store(snap, std::sync::atomic::Ordering::Relaxed);
         app.set_status(if snap { "snap on: moved hardware slides along its joint" } else { "snap off: hardware moves freely" }, false);
     }
     crate::scenario::publish_target("ledger:hw_snap", snap_rect);
     width += SQUARE + INSET;
-    group_caption(ui, area, x, width, "Camlocks & holes");
+    group_caption(ui, area, x, width, "Hardware");
     x += width + PANEL_GAP;
     keep_window(app, ui.ctx());
     x
@@ -2354,28 +2262,40 @@ fn grommets_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str)
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
     let response = ribbon_button_icon(ui, "grommets", rect, label, true, open, Some("hole"));
     let mut go = None;
+    let mut swap = false;
     egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).frame(crate::ui_kit::Container::menu_frame()).show(
         |ui| {
-            ui.label(
-                egui::RichText::new(
-                    "4-1/2\" from the sides and from the modesty (the back edge with none). Select the top first if there are several.",
-                )
-                .size(Tokens::get().font_small)
-                .color(Tokens::get().text_dim),
-            );
+            for line in ["4-1/2\" from the sides and the modesty", "(from the back edge with no modesty)", "several tops: select one first"] {
+                ui.label(egui::RichText::new(line).size(Tokens::get().font_small).color(Tokens::get().text_dim));
+            }
             let mut ticked = crate::ledger_grommets::TICKED.lock().unwrap_or_else(|e| e.into_inner());
             for (spot, on) in crate::ledger_grommets::Spot::ALL.into_iter().zip(ticked.iter_mut()) {
                 let tick = ui.checkbox(on, spot.label());
                 crate::scenario::publish_handle(&format!("ledger:grommet:{}", spot.label().to_lowercase()), tick.rect.center());
             }
-            let place = ui.add_enabled(ticked.contains(&true), egui::Button::new("Place grommets"));
+            let place = ui.add_enabled(ticked.contains(&true), egui::Button::new("Place Grommets"));
             crate::scenario::publish_handle("ledger:grommet:place", place.rect.center());
             if place.clicked() {
                 go = Some(crate::ledger_grommets::Spot::ALL.into_iter().zip(*ticked).filter(|(_, on)| *on).map(|(spot, _)| spot).collect::<Vec<_>>());
                 egui::Popup::close_all(ui.ctx());
             }
+            ui.separator();
+            let row = ui
+                .selectable_label(false, "Swap Grommets")
+                .on_hover_text("Move the grommets to the other side of the modesty: the picked ones, or all of them with none picked.");
+            crate::scenario::publish_handle("ledger:grommet:swap", row.rect.center());
+            if row.clicked() {
+                swap = true;
+                egui::Popup::close_all(ui.ctx());
+            }
         },
     );
+    if swap {
+        match crate::ledger_grommets::swap(app) {
+            Ok(line) => app.set_status(line, false),
+            Err(why) => app.set_status(why, true),
+        }
+    }
     if let Some(spots) = go {
         match crate::ledger_grommets::add(app, &spots) {
             Ok(line) => app.set_status(line, false),
@@ -2384,27 +2304,139 @@ fn grommets_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str)
     }
 }
 
-/// Calc Pins' dropdown (owner, 2026-12-21): the selected shelves on adjustable pins or on locking connectors.
-fn pins_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str) {
-    let response = ribbon_button_icon(ui, "calc_pins", rect, label, true, false, Some("status_pin"));
+/// One line of a hardware menu: its handle, its words and what it does.
+type MenuLine<'a> = (&'a str, &'a str, &'a str);
+
+/// A `Name ▾` button whose menu holds everything done to one kind of hardware, in groups with a line between. Answers the
+/// handle of the line clicked.
+fn hardware_menu<'a>(
+    ui: &egui::Ui,
+    id: &str,
+    rect: Rect,
+    label: &str,
+    icon: &str,
+    note: Option<&str>,
+    groups: &[&[MenuLine<'a>]],
+) -> Option<&'a str> {
+    let response = ribbon_button_icon(ui, id, rect, label, true, false, Some(icon));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let response = ribbon_button_icon(ui, "calc_pins", rect, label, true, open, Some("status_pin"))
-        .on_hover_text("Put the selected shelves on adjustable pins or locking connectors: the clearance off each end, two at each end, and a column of holes up each side. With nothing selected, redo the shelves already on them.");
+    let response = ribbon_button_icon(ui, id, rect, label, true, open, Some(icon));
+    crate::scenario::publish_target(&format!("ledger:{id}"), rect);
     let mut chosen = None;
     egui::Popup::menu(&response).frame(crate::ui_kit::Container::menu_frame()).show(|ui| {
-        ui.label(egui::RichText::new("select the shelves first").size(Tokens::get().font_small).color(Tokens::get().text_dim));
-        for (kind, word) in [(crate::ledger_pins::Kind::Adjustable, "Adjustable"), (crate::ledger_pins::Kind::Locking, "Locking")] {
-            let item = ui.selectable_label(false, word);
-            crate::scenario::publish_handle(&format!("ledger:calc_pins:{}", word.to_lowercase()), item.rect.center());
-            if item.clicked() {
-                chosen = Some(kind);
-                egui::Popup::close_all(ui.ctx());
+        if let Some(note) = note {
+            ui.label(egui::RichText::new(note).size(Tokens::get().font_small).color(Tokens::get().text_dim));
+        }
+        for (n, group) in groups.iter().enumerate() {
+            if n > 0 {
+                ui.separator();
+            }
+            for (handle, words, what) in *group {
+                let item = ui.selectable_label(false, *words).on_hover_text(*what);
+                crate::scenario::publish_handle(&format!("ledger:{id}:{handle}"), item.rect.center());
+                if item.clicked() {
+                    chosen = Some(*handle);
+                    egui::Popup::close_all(ui.ctx());
+                }
             }
         }
     });
-    if let Some(kind) = chosen {
-        let outcome = crate::ledger_pins::calc(app, kind);
-        app.set_status(outcome.message(), outcome.is_warning());
+    chosen
+}
+
+fn camlocks_menu(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
+    let groups: [&[MenuLine]; 3] = [
+        &[("calc", "Calc Camlocks", "Place the cams and dowels by the shop's rule.")],
+        &[("flip", "Flip Cam", "Turn the selected cams over, into the other face of their board.")],
+        &[("clear", "Clear Camlocks", "Take every cam and dowel out, and the holes worked out for them.")],
+    ];
+    match hardware_menu(ui, "camlocks", rect, "Camlocks", "edge_continuity", None, &groups) {
+        Some("calc") => {
+            // Hardware moved or flipped by hand is the operator's: ask before the rule puts it back.
+            let hand = crate::ledger_hand::hand_changed(app);
+            if hand.is_empty() {
+                let outcome = crate::ledger_cams::calc(app);
+                app.set_status(outcome.message(), outcome.is_warning());
+            } else {
+                *PENDING_KEEP.lock().unwrap_or_else(|e| e.into_inner()) = Some(hand);
+            }
+        }
+        Some("flip") => flip_cams(app),
+        Some("clear") => {
+            let (line, warn) = crate::ledger_cams::clear_camlocks(app);
+            app.set_status(line, warn);
+        }
+        _ => {}
+    }
+}
+
+/// Turn the selected cams over so they sit in the other face of their board; Calc Holes then drills them where they are.
+fn flip_cams(app: &mut SolveApp) {
+    let chosen: Vec<String> = crate::ledger_resize::selected(app).into_iter().filter(|name| name.starts_with("cam ")).collect();
+    if chosen.is_empty() {
+        app.set_status("flip cam: select the cams to flip in the model first", true);
+        return;
+    }
+    let flipped = crate::ledger_hand::as_one_step(app, "Flip cam", |app| crate::ledger_hand::flip(app, &chosen));
+    let mut line = if flipped.done.is_empty() {
+        "nothing flipped".to_owned()
+    } else {
+        format!(
+            "flipped {} to the other face of {} board - press Calc Holes to drill for it",
+            flipped.done.join(", "),
+            if flipped.done.len() == 1 { "its" } else { "their" }
+        )
+    };
+    if !flipped.visible.is_empty() {
+        line.push_str(&format!("; check: {} now open on a face the finished piece shows", flipped.visible.join(", ")));
+    }
+    if !flipped.refused.is_empty() {
+        line.push_str(&format!("; {} could not be flipped (press Calc Camlocks first)", flipped.refused.join(", ")));
+    }
+    app.set_status(line, flipped.done.is_empty() || !flipped.visible.is_empty());
+}
+
+/// The selected shelves on adjustable pins or on locking connectors (owner, 2026-12-21), or off them.
+fn pins_menu(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
+    const PUT: &str = "Put the selected shelves on these: the clearance off each end, two at each end, and a column of holes up each side. With nothing selected, redo the shelves already on them.";
+    let groups: [&[MenuLine]; 2] = [
+        &[("adjustable", "Adjustable", PUT), ("locking", "Locking", PUT)],
+        &[(
+            "clear",
+            "Clear Pins",
+            "Take the selected shelves (or every shelf) off pins: the pins and their holes go, and the shelf is put back against its sides.",
+        )],
+    ];
+    let kind = match hardware_menu(ui, "pins", rect, "Pins", "status_pin", Some("select the shelves first"), &groups) {
+        Some("adjustable") => crate::ledger_pins::Kind::Adjustable,
+        Some("locking") => crate::ledger_pins::Kind::Locking,
+        Some("clear") => {
+            let (line, warn) = crate::ledger_pins::clear(app);
+            app.set_status(line, warn);
+            return;
+        }
+        _ => return,
+    };
+    let outcome = crate::ledger_pins::calc(app, kind);
+    app.set_status(outcome.message(), outcome.is_warning());
+}
+
+/// The bores themselves, cut into the boards: what the shop floor's machine will drill.
+fn holes_menu(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
+    let groups: [&[MenuLine]; 2] = [
+        &[("calc", "Calc Holes", "Work out every hole for the hardware as it stands, and save the list for the machines.")],
+        &[("clear", "Clear Holes", "Take the holes and the machine list out. The hardware stays.")],
+    ];
+    match hardware_menu(ui, "holes", rect, "Holes", "hole", None, &groups) {
+        Some("calc") => {
+            let outcome = crate::ledger_cams::holes(app);
+            app.set_status(outcome.message(), outcome.is_warning());
+        }
+        Some("clear") => {
+            let n = crate::ledger_cams::clear_holes(app);
+            app.set_status(format!("{n} hole markers and the machine hole list cleared; the hardware is untouched"), false);
+        }
+        _ => {}
     }
 }
 

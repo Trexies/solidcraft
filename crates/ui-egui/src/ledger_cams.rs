@@ -448,6 +448,9 @@ fn calc_inner(app: &mut crate::SolveApp, keep: &std::collections::BTreeSet<Strin
         return Outcome::default();
     };
     let bodies = boxes(&measured);
+    if cams_cleared(app) {
+        let _ = crate::ledger_boards::set_ledger_entry(app, CLEARED, json!(false));
+    }
     let records = crate::ledger_hand::load(app);
     let (kept, removed): (BTreeMap<String, crate::ledger_hand::Fitting>, BTreeMap<String, crate::ledger_hand::Fitting>) =
         records.into_iter().filter(|(name, _)| keep.contains(name)).partition(|(name, _)| bodies.iter().any(|b| &b.name == name));
@@ -789,13 +792,53 @@ pub fn clear_holes(app: &mut crate::SolveApp) -> usize {
     })
 }
 
+/// Set by Clear Camlocks, gone with the next Calc Camlocks: this product has no cams on purpose. Without it a design with
+/// no recorded fitting reads as one whose cams were never drawn, and Calc Holes drilled the rule's own for hardware that
+/// is not there.
+const CLEARED: &str = "cams_cleared";
+
+fn cams_cleared(app: &mut crate::SolveApp) -> bool {
+    crate::ledger_boards::ledger_meta(app).get(CLEARED).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn is_cam_or_dowel(name: &str) -> bool {
+    name.starts_with("cam ") || name.starts_with("dowel ") || name.starts_with(WOODEN.word_prefix())
+}
+
+/// Clear Camlocks: every cam and dowel out, with the holes worked out so far (they were for those too). Pins, handles, feet
+/// and designed hardware stay. One undo step. Answers what was done, in words, and whether nothing was.
+pub fn clear_camlocks(app: &mut crate::SolveApp) -> (String, bool) {
+    let Ok(measured) = app.session.execute("inspect.measure", &json!({})) else {
+        return ("the design could not be read".to_owned(), true);
+    };
+    let names: Vec<String> = boxes(&measured).into_iter().filter(|b| b.is_marker() && is_cam_or_dowel(&b.name)).map(|b| b.name).collect();
+    let mut records = crate::ledger_hand::load(app);
+    let known = records.len();
+    records.retain(|name, _| !is_cam_or_dowel(name));
+    if names.is_empty() && records.len() == known {
+        return ("there are no camlocks to clear".to_owned(), true);
+    }
+    crate::ledger_hand::as_one_step(app, "Clear Camlocks", |app| {
+        if !names.is_empty() {
+            let _ = app.session.execute("solid.remove", &json!({ "bodies": names }));
+        }
+        crate::ledger_hand::save(app, &records);
+        let _ = crate::ledger_boards::set_ledger_entry(app, CLEARED, json!(true));
+        // Joints refused for a thin board are no longer waiting for hardware.
+        let _ = crate::ledger_boards::set_ledger_entry(app, "too_thin", json!([]));
+        clear_holes(app);
+    });
+    let cams = names.iter().filter(|name| name.starts_with("cam ")).count();
+    (format!("{} and {} taken out, and the holes cleared", plural(cams, "camlock"), plural(names.len() - cams, "dowel")), false)
+}
+
 /// Calc Holes from the fittings as they stand: each one's bores where it was moved to and on the face it was flipped
 /// to, every bore checked. `None` when the design has no recorded fitting (an older design, or none drawn yet).
 fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate::ledger_fittings::HolesOutcome> {
     let mut records = crate::ledger_hand::load(app);
     // No record at all is an older design (or none drawn yet): the engine's own holes. A record whose fittings were
     // all deleted by hand is not that - it drills none, rather than the rule putting back what was taken out.
-    if records.is_empty() {
+    if records.is_empty() && !cams_cleared(app) {
         return None;
     }
     let now = crate::ledger_hand::boxes(app);
@@ -868,6 +911,14 @@ fn holes_from_fittings(app: &mut crate::SolveApp, uncut: usize) -> Option<crate:
     }
     // The sizes set in Ledger's Hardware tab, also over fittings placed before they were changed (owner, 2026-12-18).
     crate::ledger_boards::apply_shop_sizes(&mut bores);
+    if bores.is_empty() && handles.2.is_empty() && problems.is_empty() {
+        refile(app);
+        return Some(crate::ledger_fittings::HolesOutcome {
+            nothing: Some("no hardware to make holes for - press Calc Camlocks first".to_owned()),
+            uncut,
+            ..Default::default()
+        });
+    }
     let mut outcome = crate::ledger_fittings::mark(app, &bores, &handles.2, blocked);
     outcome.uncut = uncut;
     outcome.too_thin = thin;

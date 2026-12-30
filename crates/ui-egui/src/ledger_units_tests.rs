@@ -159,7 +159,9 @@ fn a_module_by_hand() {
             ("cut pocket 3", [end, 0.0, -8.89 / 2.0], [13.6, 109.5375, 8.89]),
         ] {
             let lo = [0, 1, 2].map(|k| middle[k] - size[k] / 2.0);
-            h.app.run("solid.box", json!({"corner": lo, "length": mm(size[0]), "width": mm(size[1]), "height": mm(size[2]), "body_name": name})).unwrap();
+            h.app
+                .run("solid.box", json!({"corner": lo, "length": mm(size[0]), "width": mm(size[1]), "height": mm(size[2]), "body_name": name}))
+                .unwrap();
         }
         h.app.run("appearance.assign", json!({"bodies": ["Module Plate"], "color": "#C9CCD0"})).unwrap();
         h.app.run("appearance.assign", json!({"bodies": ["Module Box"], "color": "#1A1A1A"})).unwrap();
@@ -170,11 +172,17 @@ fn a_module_by_hand() {
         let [design, board, out, dx, dy] = job.split('|').collect::<Vec<_>>()[..] else { panic!("{job}") };
         let mut h = crate::scenario::Harness::new();
         if design == "square" {
-            h.app.run("solid.box", json!({"corner": [0.0, 0.0, 736.6], "length": mm(1524.0), "width": mm(762.0), "height": mm(25.4), "body_name": board})).unwrap();
+            h.app
+                .run(
+                    "solid.box",
+                    json!({"corner": [0.0, 0.0, 736.6], "length": mm(1524.0), "width": mm(762.0), "height": mm(25.4), "body_name": board}),
+                )
+                .unwrap();
         } else {
             h.app.run("doc.open", json!({"path": design})).unwrap();
         }
-        let piece = crate::ledger_designed::list().into_iter().find(|d| d.cutters.iter().any(|c| c.across.is_some())).expect("the module is published");
+        let piece =
+            crate::ledger_designed::list().into_iter().find(|d| d.cutters.iter().any(|c| c.across.is_some())).expect("the module is published");
         pick(&mut h.app, board);
         println!("{}", crate::ledger_designed::insert(&mut h.app, &piece).unwrap());
         let placed = crate::ledger_designed::placed(&mut h.app.session);
@@ -220,4 +228,31 @@ fn grommets_by_hand() {
         }
         println!("UNDONE {} bodies, {start} at first", boxes(&mut h.app).len());
     }
+}
+
+/// Clear Camlocks (owner, 2026-12-30): they go with their holes, Calc Holes does not drill for them after, and Calc Camlocks
+/// brings back the same ones without asking about changes by hand.
+#[test]
+fn cleared_camlocks_are_not_drilled_and_come_back() {
+    let mut h = cabinet();
+    let app = &mut h.app;
+    crate::ledger_cams::calc(app);
+    let cams = |app: &mut crate::SolveApp| boxes(app).into_keys().filter(|n| n.starts_with("cam ") || n.contains("dowel ")).collect::<Vec<_>>();
+    let holes = |app: &mut crate::SolveApp| crate::ledger_boards::ledger_meta(app)["bores"]["holes"].as_array().map_or(0, Vec::len);
+    let first = cams(app);
+    crate::ledger_cams::holes(app);
+    let drilled = holes(app);
+    assert!(first.len() > 3 && drilled > first.len());
+    let steps = app.session.undo.len();
+    let (line, warn) = crate::ledger_cams::clear_camlocks(app);
+    assert!(!warn && app.session.undo.len() == steps + 1, "{line}");
+    assert!(cams(app).is_empty() && holes(app) == 0);
+    crate::ledger_cams::holes(app);
+    assert!(holes(app) + first.len() <= drilled, "{} holes for cams that are gone", holes(app));
+    assert!(crate::ledger_cams::clear_camlocks(app).1, "nothing left to clear");
+    assert!(crate::ledger_hand::hand_changed(app).is_empty());
+    crate::ledger_cams::calc(app);
+    assert_eq!(cams(app), first);
+    crate::ledger_cams::holes(app);
+    assert_eq!(holes(app), drilled);
 }
