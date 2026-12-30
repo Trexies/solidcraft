@@ -2256,6 +2256,27 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
     add_dropdown(app, ui, add_rect);
     crate::scenario::publish_target("ledger:add_hardware", add_rect);
     width += add_width;
+    // Grommets by the shop's rule, and the same ones across the modesty (owner, 2026-12-29).
+    let grommet_label = "Grommets";
+    let grommet_width = button_width_at(ui, grommet_label, 84.0) + 2.0 * INSET;
+    let grommet_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(grommet_width - 2.0 * INSET, BUTTON_HEIGHT));
+    grommets_dropdown(app, ui, grommet_rect, grommet_label);
+    crate::scenario::publish_target("ledger:grommets", grommet_rect);
+    width += grommet_width;
+    let swap_label = "Swap grommets";
+    let swap_width = button_width_at(ui, swap_label, 84.0) + 2.0 * INSET;
+    let swap_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(swap_width - 2.0 * INSET, BUTTON_HEIGHT));
+    if ribbon_button_icon(ui, "swap_grommets", swap_rect, swap_label, false, false, Some("mirror"))
+        .on_hover_text("Move the grommets to the other side of the modesty: the picked ones, or all of them with none picked.")
+        .clicked()
+    {
+        match crate::ledger_grommets::swap(app) {
+            Ok(line) => app.set_status(line, false),
+            Err(why) => app.set_status(why, true),
+        }
+    }
+    crate::scenario::publish_target("ledger:swap_grommets", swap_rect);
+    width += swap_width;
     // The same snap switch as beside the boards: here it keeps moved hardware on its joint.
     let snap_rect = Rect::from_min_size(pos2(x + width, top + 2.0), vec2(SQUARE, BUTTON_HEIGHT));
     let mut snap = SNAP_ON.load(std::sync::atomic::Ordering::Relaxed);
@@ -2321,6 +2342,42 @@ fn add_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
     }
     if let Some(what) = chosen {
         match crate::ledger_insert::add(app, what) {
+            Ok(line) => app.set_status(line, false),
+            Err(why) => app.set_status(why, true),
+        }
+    }
+}
+
+/// The `Grommets ▾` button: tick left, center and right, and they are put in the top.
+fn grommets_dropdown(app: &mut SolveApp, ui: &egui::Ui, rect: Rect, label: &str) {
+    let response = ribbon_button_icon(ui, "grommets", rect, label, true, false, Some("hole"));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let response = ribbon_button_icon(ui, "grommets", rect, label, true, open, Some("hole"));
+    let mut go = None;
+    egui::Popup::menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).frame(crate::ui_kit::Container::menu_frame()).show(
+        |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "4-1/2\" from the sides and from the modesty (the back edge with none). Select the top first if there are several.",
+                )
+                .size(Tokens::get().font_small)
+                .color(Tokens::get().text_dim),
+            );
+            let mut ticked = crate::ledger_grommets::TICKED.lock().unwrap_or_else(|e| e.into_inner());
+            for (spot, on) in crate::ledger_grommets::Spot::ALL.into_iter().zip(ticked.iter_mut()) {
+                let tick = ui.checkbox(on, spot.label());
+                crate::scenario::publish_handle(&format!("ledger:grommet:{}", spot.label().to_lowercase()), tick.rect.center());
+            }
+            let place = ui.add_enabled(ticked.contains(&true), egui::Button::new("Place grommets"));
+            crate::scenario::publish_handle("ledger:grommet:place", place.rect.center());
+            if place.clicked() {
+                go = Some(crate::ledger_grommets::Spot::ALL.into_iter().zip(*ticked).filter(|(_, on)| *on).map(|(spot, _)| spot).collect::<Vec<_>>());
+                egui::Popup::close_all(ui.ctx());
+            }
+        },
+    );
+    if let Some(spots) = go {
+        match crate::ledger_grommets::add(app, &spots) {
             Ok(line) => app.set_status(line, false),
             Err(why) => app.set_status(why, true),
         }
@@ -2529,8 +2586,11 @@ mod tests {
         let moved = renamed_records(records.as_object().cloned().unwrap(), &renamed);
         assert_eq!(moved["adjustable_shelves"], serde_json::json!(["panel - front"]));
         assert_eq!(moved["locking_shelves"], serde_json::json!(["top"]));
-        assert_eq!(moved["fittings"]["cam 1"], serde_json::json!({"key": "side|side (2)|cam|0", "at": [1.5, 2.0, 3.0],
-            "bores": [{"board": "side (2)"}, {"board": "side"}, {"board": "top"}]}));
+        assert_eq!(
+            moved["fittings"]["cam 1"],
+            serde_json::json!({"key": "side|side (2)|cam|0", "at": [1.5, 2.0, 3.0],
+            "bores": [{"board": "side (2)"}, {"board": "side"}, {"board": "top"}]})
+        );
         let turned = turned_in(meta.as_object().expect("an object"));
         assert!(turned.contains("Part (9)") && turned.contains("Part (10)") && turned.len() == 2);
         assert!(turned_in(&serde_json::Map::new()).is_empty());

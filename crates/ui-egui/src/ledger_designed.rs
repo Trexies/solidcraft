@@ -133,6 +133,8 @@ pub struct Placed {
     pub transform: [[f64; 4]; 4],
 }
 
+const IDENTITY: [[f64; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+
 fn matrix(value: &Value) -> Option<[[f64; 4]; 4]> {
     let rows = value.as_array()?;
     let mut out = [[0.0; 4]; 4];
@@ -172,7 +174,9 @@ pub fn placed_in(links: &Value, list: &Value) -> Vec<Placed> {
             .map(|bodies| bodies.iter().filter_map(|b| b.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
         for occurrence in component.get("occurrences").and_then(Value::as_array).into_iter().flatten() {
-            let (Some(name), Some(transform)) = (occurrence.get("name").and_then(Value::as_str), occurrence.get("transform").and_then(matrix)) else {
+            // The compact list leaves the transform out for one that stands at the design's zero, unturned.
+            let transform = occurrence.get("transform").map_or(Some(IDENTITY), matrix);
+            let (Some(name), Some(transform)) = (occurrence.get("name").and_then(Value::as_str), transform) else {
                 continue;
             };
             out.push(Placed { occurrence: name.to_owned(), id, version, bodies: bodies.clone(), transform });
@@ -332,6 +336,11 @@ fn stands(piece: &Placed, native: &[Box3], bodies: &[Box3]) -> Option<[[f64; 4];
     })
 }
 
+/// Where a placed piece really stands ([`stands`]), read from its own design.
+pub(crate) fn standing(piece: &Placed, designed: &Designed, bodies: &[Box3]) -> Option<[[f64; 4]; 4]> {
+    stands(piece, &modelled(piece, designed.cutters_of(piece.version).unwrap_or_default()), bodies)
+}
+
 /// The share of the line a → b inside the box, as fractions of it.
 fn clip(a: [f64; 3], b: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<(f64, f64)> {
     let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
@@ -466,7 +475,7 @@ pub(crate) fn holes(placed: &[Placed], designed: &[Designed], bodies: &[Box3], p
 }
 
 /// The bodies that are boards: not hardware, not a marker.
-fn boards_among(placed: &[Placed], bodies: &[Box3]) -> Vec<Box3> {
+pub(crate) fn boards_among(placed: &[Placed], bodies: &[Box3]) -> Vec<Box3> {
     let hardware: BTreeSet<&str> = placed.iter().flat_map(|p| p.bodies.iter().map(String::as_str)).collect();
     bodies.iter().filter(|b| !hardware.contains(b.name.as_str()) && !crate::ledger_cams::stays_solid(&b.name)).cloned().collect()
 }
@@ -620,6 +629,14 @@ pub(crate) fn clashes(pockets: &[Pocket], bores: &[Bore]) -> Vec<String> {
             });
             if hit {
                 out.insert(format!("{}: its cutout runs into a hole in {}", pocket.hardware, pocket.board));
+            }
+        }
+    }
+    // Two pieces of hardware in the same place. A module's own ledges touch its own hole.
+    for (i, a) in pockets.iter().enumerate() {
+        for b in pockets[i + 1..].iter().filter(|b| b.board == a.board && b.hardware != a.hardware) {
+            if (0..3).all(|k| a.hi[k].min(b.hi[k]) - a.lo[k].max(b.lo[k]) > TOUCH) {
+                out.insert(format!("{}: its cutout runs into the one for {}", a.hardware, b.hardware));
             }
         }
     }
@@ -832,6 +849,15 @@ mod tests {
             // Not drilled a second time as a plain round hole.
             assert!(holes(&[piece], std::slice::from_ref(&grommet), &desk, &panels).0.is_empty());
         }
+    }
+
+    /// Added with no board picked it stands at zero, where the engine lists no transform: it was not seen, and got no holes.
+    #[test]
+    fn hardware_at_zero_is_still_seen() {
+        let links = json!({ "links": [{ "component": 7, "path": "../hardware/HW-24-v1.solidcraft" }] });
+        let list = json!({ "components": [{ "id": 7, "bodies": ["Grommet Ring"], "occurrences": [{ "name": "Grommet v1:1" }] }] });
+        let found = placed_in(&links, &list);
+        assert_eq!((found.len(), found[0].id, found[0].transform), (1, 24, IDENTITY));
     }
 
     #[test]

@@ -191,3 +191,33 @@ fn a_module_by_hand() {
         h.app.run("file.save_as", json!({"path": out, "overwrite": true})).unwrap();
     }
 }
+
+/// By hand, the grommet buttons on real designs: `LEDGER_GROMMETS="<design>|<out>;..."`: all three, holes, swapped, holes,
+/// swapped back; undone after each.
+#[test]
+fn grommets_by_hand() {
+    use crate::ledger_grommets::{Spot, add, swap};
+    for job in std::env::var("LEDGER_GROMMETS").unwrap_or_default().split(';').filter(|job| !job.is_empty()) {
+        let (design, out) = job.split_once('|').unwrap();
+        let mut h = crate::scenario::Harness::new();
+        h.app.run("doc.open", json!({"path": design})).unwrap();
+        let start = boxes(&mut h.app).len();
+        let pockets = |app: &mut crate::SolveApp| {
+            let meta = crate::ledger_boards::ledger_meta(app)["bores"]["pockets"].clone();
+            meta.as_array().map(|p| p.iter().map(|p| format!("{} {} {}..{}", p["board"], p["hardware"], p["from"], p["to"])).collect::<Vec<_>>())
+        };
+        println!("== {design}\nADD {:?}", add(&mut h.app, &Spot::ALL));
+        println!("AGAIN {:?}", add(&mut h.app, &Spot::ALL));
+        println!("{}\n{:#?}", crate::ledger_cams::holes(&mut h.app).message(), pockets(&mut h.app));
+        println!("SWAP {:?}", swap(&mut h.app));
+        println!("STALE {:?}", pockets(&mut h.app));
+        println!("{}\n{:#?}", crate::ledger_cams::holes(&mut h.app).message(), pockets(&mut h.app));
+        h.app.run("file.save_as", json!({"path": out, "overwrite": true})).unwrap();
+        println!("BACK {:?}", swap(&mut h.app));
+        println!("{}\n{:#?}", crate::ledger_cams::holes(&mut h.app).message(), pockets(&mut h.app));
+        for _ in 0..6 {
+            let _ = h.app.run("edit.undo", json!({}));
+        }
+        println!("UNDONE {} bodies, {start} at first", boxes(&mut h.app).len());
+    }
+}

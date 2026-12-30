@@ -1051,6 +1051,11 @@ fn current() -> Option<Current> {
     Some(Current { construction: value.get("construction").and_then(Value::as_str).and_then(Construction::from_token), roles })
 }
 
+/// The parts the shop said are a modesty, by name (the parts window).
+pub(crate) fn declared_modesty() -> Vec<String> {
+    current().map(|current| current.roles.into_iter().filter(|(_, role)| *role == Role::Modesty).map(|(name, _)| name).collect()).unwrap_or_default()
+}
+
 /// Whether a browser group is one this pass owns: `Hardware` itself, or a kind folder inside it, **and** holding
 /// nothing but this pass's own markers. A folder the operator made and named `Cams` is theirs, and is left alone.
 fn is_hardware_folder(group: &solidcraft_engine::doc::BrowserGroup) -> bool {
