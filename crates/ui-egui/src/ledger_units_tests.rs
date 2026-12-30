@@ -212,8 +212,17 @@ fn grommets_by_hand() {
         // With LEDGER_GROMMETS_MERGE, the loose edgebanding joined to its boards, as the button does.
         if std::env::var("LEDGER_GROMMETS_MERGE").is_ok() {
             println!("BEFORE {}", crate::ledger_cams::holes(&mut h.app).message());
+            let by_board = |app: &mut crate::SolveApp| {
+                let mut n = std::collections::BTreeMap::<String, usize>::new();
+                for hole in crate::ledger_boards::ledger_meta(app)["bores"]["holes"].as_array().into_iter().flatten() {
+                    *n.entry(hole["board"].to_string()).or_default() += 1;
+                }
+                n
+            };
+            println!("LOOSE {} BOARDS {:?}", crate::ledger_edgeband::loose(&mut h.app), by_board(&mut h.app));
             println!("MERGE {:?}", crate::ledger_edgeband::merge(&mut h.app));
             println!("MERGED {}", crate::ledger_cams::holes(&mut h.app).message());
+            println!("LOOSE {} BOARDS {:?}", crate::ledger_edgeband::loose(&mut h.app), by_board(&mut h.app));
         }
         let start = boxes(&mut h.app).len();
         let pockets = |app: &mut crate::SolveApp| {

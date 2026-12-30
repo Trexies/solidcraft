@@ -2248,6 +2248,7 @@ fn hardware_panel(app: &mut SolveApp, ui: &egui::Ui, area: Rect, x: f32) -> f32 
     group_caption(ui, area, x, width, "Hardware");
     x += width + PANEL_GAP;
     keep_window(app, ui.ctx());
+    bands_window(app, ui.ctx());
     x
 }
 
@@ -2479,8 +2480,14 @@ fn holes_menu(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
     ];
     match hardware_menu(ui, "holes", rect, "Holes", "hole", None, &groups) {
         Some("calc") => {
-            let outcome = crate::ledger_cams::holes(app);
-            app.set_status(outcome.message(), outcome.is_warning());
+            // Boards whose edgebanding is loose are not read as boards and would go without their holes: ask first.
+            let loose = crate::ledger_edgeband::loose(app);
+            if loose == 0 {
+                let outcome = crate::ledger_cams::holes(app);
+                app.set_status(outcome.message(), outcome.is_warning());
+            } else {
+                *PENDING_BANDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(loose);
+            }
         }
         Some("clear") => {
             let n = crate::ledger_cams::clear_holes(app);
@@ -2490,10 +2497,58 @@ fn holes_menu(app: &mut SolveApp, ui: &egui::Ui, rect: Rect) {
     }
 }
 
+/// Calc Holes waiting for an answer about loose edgebanding: how many pieces (owner, 2026-12-30).
+static PENDING_BANDS: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+
 /// Hand-changed fittings waiting for the operator's answer to a second Calc Camlocks.
 static PENDING_KEEP: std::sync::Mutex<Option<std::collections::BTreeSet<String>>> = std::sync::Mutex::new(None);
 
 /// "Keep my changes" / "Reset all to the rule" / Cancel.
+fn bands_window(app: &mut SolveApp, ctx: &egui::Context) {
+    let t = Tokens::get();
+    let Some(loose) = *PENDING_BANDS.lock().unwrap_or_else(|e| e.into_inner()) else { return };
+    let (closed, action) = crate::ui_kit::Window::new(egui::Id::new("sc_ledger_bands"), "hole", "Calc Holes")
+        .actions("Merge and calculate", "Cancel", Some("Calculate anyway"))
+        .show(ctx, true, |ui| {
+            let words = if loose == 1 {
+                "1 piece of edgebanding is not merged into its board.".to_owned()
+            } else {
+                format!("{loose} pieces of edgebanding are not merged into their boards.")
+            };
+            ui.add(egui::Label::new(egui::RichText::new(words).color(t.text)).wrap());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Boards with loose edgebanding can be missed, and their holes left out of the drill files.")
+                        .color(t.text_dim),
+                )
+                .wrap(),
+            );
+        });
+    let merge = match action {
+        crate::ui_kit::Action::Ok => Some(true),
+        crate::ui_kit::Action::Apply => Some(false),
+        crate::ui_kit::Action::Cancel => None,
+        _ if closed => None,
+        _ => return,
+    };
+    *PENDING_BANDS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let Some(merge) = merge else {
+        app.set_status("Calc Holes cancelled - nothing changed", false);
+        return;
+    };
+    if merge {
+        let _ = crate::ledger_edgeband::merge(app);
+    }
+    let outcome = crate::ledger_cams::holes(app);
+    let left = crate::ledger_edgeband::loose(app);
+    let said = if left > 0 {
+        format!("CHECK: {left} edgebanding still loose, so a board's holes may be missing; {}", outcome.message())
+    } else {
+        format!("edgebanding merged; {}", outcome.message())
+    };
+    app.set_status(said, outcome.is_warning() || left > 0);
+}
+
 fn keep_window(app: &mut SolveApp, ctx: &egui::Context) {
     let t = Tokens::get();
     let mut guard = PENDING_KEEP.lock().unwrap_or_else(|e| e.into_inner());

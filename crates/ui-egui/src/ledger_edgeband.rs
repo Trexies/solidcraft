@@ -8,7 +8,7 @@
 //! overlaps in those two axes and nearly touches across the third. The pair is joined; a band with nothing to join is counted
 //! and left where it is, because a union that guessed would invent a panel that is not there.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 struct Box3 {
     name: String,
@@ -89,6 +89,84 @@ fn boxes(value: &Value) -> Vec<Box3> {
     out
 }
 
+/// Whether body `index` is edgebanding: `None` when it is not, else the panel it is a second body of, if it is a ring.
+fn band_at(bodies: &[Box3], gone: &[bool], index: usize) -> Option<Option<usize>> {
+    let band = &bodies[index];
+    let size = band.size();
+    let mut axes = [0usize, 1, 2];
+    axes.sort_by(|a, b| size[*a].total_cmp(&size[*b]));
+    let thin_axis = axes[0];
+    // A strip is thin across its box; a band running right round a panel is a ring, and its box is as big as the panel's.
+    let strip = size[thin_axis] <= BAND_MM;
+    // A duplicate shell shows itself as a second body on another body's exact box with less material in it: the drawing
+    // carries two solids per panel, and the thinner one has to go into the fuller one.
+    let twin = (0..bodies.len())
+        .find(|other| *other != index && !gone[*other] && band.twin_of(&bodies[*other]) && bodies[*other].material() > band.material());
+    let ring = twin.is_some();
+    // A band can also be an angle: 25 x 25 across, running the length of a panel. It is neither thin nor hollow - it fills
+    // about half its box - but its cross-section is a profile, not a board, which is what the shop sees when it points at it.
+    let profile =
+        size[axes[0]] <= PROFILE_MM && size[axes[1]] <= PROFILE_MM && size[axes[2]] >= 5.0 * size[axes[1]].max(1.0) && size[axes[2]] >= 100.0;
+    if !strip && !ring && !profile {
+        return None;
+    }
+    // A band runs along at least one axis; a washer-sized chip is not edgebanding.
+    if strip && size[axes[1]] < 10.0 {
+        return None;
+    }
+    Some(twin)
+}
+
+/// The panel a strip or a profile belongs to: the nearest bigger body within reach.
+fn nearest(bodies: &[Box3], gone: &[bool], index: usize) -> Option<usize> {
+    let band = &bodies[index];
+    let band_volume = band.box_volume();
+    let mut best: Option<(usize, f64)> = None;
+    for (candidate, panel) in bodies.iter().enumerate() {
+        if candidate == index || gone[candidate] || panel.box_volume() <= band_volume {
+            continue;
+        }
+        // Box-to-box distance: zero when they touch, the axis gap otherwise.
+        let mut square = 0.0f64;
+        let mut touching = 0usize;
+        for axis in 0..3 {
+            let gap = if band.hi[axis] < panel.lo[axis] {
+                panel.lo[axis] - band.hi[axis]
+            } else if panel.hi[axis] < band.lo[axis] {
+                band.lo[axis] - panel.hi[axis]
+            } else {
+                touching += 1;
+                0.0
+            };
+            square += gap * gap;
+        }
+        let distance = square.sqrt();
+        if distance > MERGE_GAP_MM {
+            continue;
+        }
+        // At the same distance, the body sharing more of an axis with the band wins.
+        let score = distance - touching as f64 * 0.01;
+        if best.is_none_or(|(_, seen)| score < seen) {
+            best = Some((candidate, score));
+        }
+    }
+    best.map(|(panel, _)| panel)
+}
+
+/// The edgebanding still loose: what [`merge`] would join to a panel now. A board with its band loose is not read as a board,
+/// so it got no holes and nothing said so (owner, 2026-12-30: warn at Calc Holes).
+pub fn loose(app: &mut crate::SolveApp) -> usize {
+    crate::ledger_designed::refresh(app);
+    app.session.execute("inspect.measure", &json!({})).map_or(0, |measured| loose_in(&boxes(&measured)))
+}
+
+fn loose_in(bodies: &[Box3]) -> usize {
+    let gone = vec![false; bodies.len()];
+    (0..bodies.len())
+        .filter(|index| band_at(bodies, &gone, *index).is_some_and(|twin| twin.is_some() || nearest(bodies, &gone, *index).is_some()))
+        .count()
+}
+
 /// What the pass did: bands joined into their panels, hollow shells removed, bands left alone,
 /// and — of the joined panels — how many the heal could clean and how many seam faces and edges
 /// it dissolved.
@@ -133,34 +211,7 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
             continue;
         }
         let band = &bodies[index];
-        let size = band.size();
-        let mut axes = [0usize, 1, 2];
-        axes.sort_by(|a, b| size[*a].total_cmp(&size[*b]));
-        let thin_axis = axes[0];
-        // A strip is thin across its box; a band running right round a panel is a ring, and its box is as big as the panel's.
-        let strip = size[thin_axis] <= BAND_MM;
-        // A duplicate shell shows itself as a second body on another body's exact box with less material in it: the drawing
-        // carries two solids per panel, and the thinner one has to go into the fuller one.
-        let twin = (0..bodies.len()).find(|other| {
-            *other != index
-                && !gone[*other]
-                && band.twin_of(&bodies[*other])
-                && bodies[*other].material() > band.material()
-        });
-        let ring = twin.is_some();
-        // A band can also be an angle: 25 x 25 across, running the length of a panel. It is neither thin nor hollow - it fills
-        // about half its box - but its cross-section is a profile, not a board, which is what the shop sees when it points at it.
-        let profile = size[axes[0]] <= PROFILE_MM
-            && size[axes[1]] <= PROFILE_MM
-            && size[axes[2]] >= 5.0 * size[axes[1]].max(1.0)
-            && size[axes[2]] >= 100.0;
-        if !strip && !ring && !profile {
-            continue;
-        }
-        // A band runs along at least one axis; a washer-sized chip is not edgebanding.
-        if strip && size[axes[1]] < 10.0 {
-            continue;
-        }
+        let Some(twin) = band_at(&bodies, &gone, index) else { continue };
         // Which panel a band belongs to is decided by **distance**, not by which axis it is thin on: a ring round a panel's
         // face, an angle along an edge and a strip drawn a board's thickness away from the panel it trims are all the same
         // question - what is the nearest thing bigger than me. Every earlier rule here assumed the band touched its panel, and
@@ -190,10 +241,7 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
                 }
             } else if is_shell(band) {
                 // Coincident and hollow: there is no solid to join, and removing it leaves the panel exactly as drawn.
-                let gone_ok = app
-                    .session
-                    .execute("solid.remove", &json!({ "bodies": [band.name] }))
-                    .is_ok();
+                let gone_ok = app.session.execute("solid.remove", &json!({ "bodies": [band.name] })).is_ok();
                 if gone_ok {
                     removed += 1;
                     gone[index] = true;
@@ -205,37 +253,7 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
             }
             continue;
         }
-        let band_volume = band.box_volume();
-        let mut best: Option<(usize, f64)> = None;
-        for (candidate, panel) in bodies.iter().enumerate() {
-            if candidate == index || gone[candidate] || panel.box_volume() <= band_volume {
-                continue;
-            }
-            // Box-to-box distance: zero when they touch, the axis gap otherwise.
-            let mut square = 0.0f64;
-            let mut touching = 0usize;
-            for axis in 0..3 {
-                let gap = if band.hi[axis] < panel.lo[axis] {
-                    panel.lo[axis] - band.hi[axis]
-                } else if panel.hi[axis] < band.lo[axis] {
-                    band.lo[axis] - panel.hi[axis]
-                } else {
-                    touching += 1;
-                    0.0
-                };
-                square += gap * gap;
-            }
-            let distance = square.sqrt();
-            if distance > MERGE_GAP_MM {
-                continue;
-            }
-            // At the same distance, the body sharing more of an axis with the band wins.
-            let score = distance - touching as f64 * 0.01;
-            if best.is_none_or(|(_, seen)| score < seen) {
-                best = Some((candidate, score));
-            }
-        }
-        let Some((panel, _)) = best else {
+        let Some(panel) = nearest(&bodies, &gone, index) else {
             left += 1;
             continue;
         };
@@ -257,10 +275,7 @@ pub fn merge(app: &mut crate::SolveApp) -> Report {
                 panels.push(bodies[panel].name.clone());
             }
         } else if is_shell(band) {
-            let gone_ok = app
-                .session
-                .execute("solid.remove", &json!({ "bodies": [band.name] }))
-                .is_ok();
+            let gone_ok = app.session.execute("solid.remove", &json!({ "bodies": [band.name] })).is_ok();
             if gone_ok {
                 removed += 1;
                 gone[index] = true;
@@ -428,17 +443,13 @@ impl Face {
 fn grow_to_ring(band: &Box3, panel: &Box3, core: &[Face], ring: &[Face]) -> Option<(Vec<String>, f64)> {
     let (rs, ps) = (band.size(), panel.size());
     let thick = (0..3).min_by(|a, b| (rs[*a] - ps[*a]).abs().total_cmp(&(rs[*b] - ps[*b]).abs()))?;
-    let gaps: Vec<f64> = (0..3)
-        .filter(|a| *a != thick)
-        .flat_map(|a| [panel.lo[a] - band.lo[a], band.hi[a] - panel.hi[a]])
-        .collect();
+    let gaps: Vec<f64> = (0..3).filter(|a| *a != thick).flat_map(|a| [panel.lo[a] - band.lo[a], band.hi[a] - panel.hi[a]]).collect();
     let distance = gaps.iter().sum::<f64>() / gaps.len() as f64;
     if distance <= 0.0 || distance > BAND_MM || gaps.iter().any(|g| (g - distance).abs() > 0.05) {
         return None;
     }
     // The top and bottom of the board face along its thickness and stay where they are.
-    let edges: Vec<&Face> =
-        core.iter().filter(|f| f.normal.is_none_or(|n| n[thick].abs() < 1.0 - 1e-6)).collect();
+    let edges: Vec<&Face> = core.iter().filter(|f| f.normal.is_none_or(|n| n[thick].abs() < 1.0 - 1e-6)).collect();
     const SAME: f64 = 0.05;
     let covered = |f: &Face| ring.iter().any(|r| (0..3).all(|a| (r.centroid[a] - f.centroid[a]).abs() <= SAME));
     if edges.is_empty() || !edges.iter().all(|f| covered(f)) {
@@ -482,6 +493,23 @@ mod tests {
         let ring = body("Part (11)", [1.6, -600.1, 7.0], [20.65, -0.02, 736.59]);
         let core = body("Part (10)", [1179.1, -598.1, 9.0], [1198.15, -2.03, 734.59]);
         assert!(ring_cap(&ring, &core).is_none());
+    }
+
+    #[test]
+    fn loose_bands_are_counted_and_boards_are_not() {
+        let mut desk = vec![
+            body("top", [0.0, 0.0, 736.6], [1500.0, 750.0, 762.0]),
+            body("side", [0.0, 0.0, 0.0], [19.05, 750.0, 736.6]),
+            body("modesty", [19.05, 300.0, 100.0], [1480.0, 319.05, 736.6]),
+        ];
+        assert_eq!(loose_in(&desk), 0);
+        desk.push(body("Part (4)", [1500.0, 0.0, 736.6], [1502.0, 750.0, 762.0]));
+        desk.push(body("Part (5)", [0.0, 750.0, 736.6], [1500.0, 752.0, 762.0]));
+        assert_eq!(loose_in(&desk), 2);
+        // A ring round the top: a second body on its box, with less in it.
+        let mut ring = body("Part (6)", [-1.0, -1.0, 736.6], [1501.0, 751.0, 762.0]);
+        ring.volume = 200_000.0;
+        assert_eq!(loose_in(&[body("top", [0.0, 0.0, 736.6], [1500.0, 750.0, 762.0]), ring]), 1);
     }
 
     fn face(name: &str, centroid: [f64; 3], normal: Option<[f64; 3]>) -> Face {
